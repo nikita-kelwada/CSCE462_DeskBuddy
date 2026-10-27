@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSCE 462 — Pepper's Ghost Pet</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #111419; color: #eaf4f7; font: 14px system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; }
+  main { width: min(96vw, 1040px); }
+  .stage { background: #000; border: 1px solid #2c3740; border-radius: 8px; overflow: hidden; }
+  canvas { display: block; width: 100%; height: auto; aspect-ratio: 5 / 3; background: #000; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 14px; }
+  button { border: 1px solid #40505a; background: #202a31; color: #eaf4f7; padding: 9px 13px; border-radius: 7px; font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { border-color: #69f0ff; background: #1a4147; }
+  button:hover { background: #35444e; }
+  .hint { color: #abbcc5; margin: 10px 0 0; line-height: 1.5; }
+  :fullscreen { background: black; }
+  :fullscreen canvas { width: 100vw; height: 100vh; object-fit: contain; }
+</style>
+</head>
+<body>
+<main>
+  <div class="stage" id="stage"><canvas id="pet" width="800" height="480" aria-label="Animated Pepper's Ghost digital pet"></canvas></div>
+  <div class="controls">
+    <button data-expression="neutral" aria-pressed="false">1 · Neutral</button>
+    <button data-expression="happy" aria-pressed="true">2 · Happy</button>
+    <button data-expression="surprised" aria-pressed="false">3 · Surprised</button>
+    <button id="mirror" aria-pressed="false">M · Mirror</button>
+    <button id="rotate" aria-pressed="false">R · Rotate 180°</button>
+    <button id="fullscreen">F · Fullscreen display</button>
+  </div>
+  <p class="hint">Preview of the 800 × 480 HDMI display. Black areas stay black for the Pepper's Ghost reflection. Press Esc to leave fullscreen.</p>
+</main>
+<script>
+'use strict';
+const canvas = document.getElementById('pet');
+const ctx = canvas.getContext('2d');
+const stage = document.getElementById('stage');
+let expression = 'happy';
+let mirror = false;
+let rotate = false;
+const start = performance.now();
+const colors = { cyan: '#69f0ff', pink: '#ff7dbe', white: '#f0ffff', dark: '#0c202a', pupil: '#0d2030' };
+function setExpression(value) {
+  expression = value;
+  document.querySelectorAll('[data-expression]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.expression === expression)));
+}
+function setToggle(id, value) { document.getElementById(id).setAttribute('aria-pressed', String(value)); }
+function draw(now) {
+  const t = (now - start) / 1000;
+  const bob = Math.round(8 * Math.sin(t * 2));
+  const blink = (t % 4.2) < 0.14;
+  const cx = 400, cy = 240 + bob;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,800,480);
+  ctx.save();
+  ctx.translate(400,240);
+  if (rotate) ctx.rotate(Math.PI);
+  if (mirror) ctx.scale(-1,1);
+  ctx.translate(-400,-240);
+  ctx.beginPath(); ctx.arc(cx,cy,143,0,Math.PI*2);
+  ctx.fillStyle = colors.dark; ctx.fill(); ctx.lineWidth=5; ctx.strokeStyle=colors.cyan; ctx.stroke();
+  for (const ex of [cx-58,cx+58]) {
+    if (blink) {
+      ctx.beginPath(); ctx.moveTo(ex-24,cy-20); ctx.lineTo(ex+24,cy-20);
+      ctx.strokeStyle=colors.white; ctx.lineWidth=6; ctx.lineCap='round'; ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.ellipse(ex,cy-16,22,32,0,0,Math.PI*2);
+      ctx.fillStyle=colors.white; ctx.fill();
+      ctx.beginPath(); ctx.arc(ex,cy-12,12,0,Math.PI*2);
+      ctx.fillStyle=colors.pupil; ctx.fill();
+    }
+  }
+  ctx.strokeStyle=colors.pink; ctx.lineWidth=7; ctx.lineCap='round';
+  ctx.beginPath();
+  if (expression === 'happy') {
+    ctx.moveTo(cx-42,cy+27); ctx.quadraticCurveTo(cx,cy+90,cx+42,cy+27);
+  } else if (expression === 'neutral') {
+    ctx.moveTo(cx-32,cy+48); ctx.lineTo(cx+32,cy+48);
+  } else {
+    ctx.ellipse(cx,cy+47,19,27,0,0,Math.PI*2);
+  }
+  ctx.stroke(); ctx.restore();
+  requestAnimationFrame(draw);
+}
+document.querySelectorAll('[data-expression]').forEach(b=>b.addEventListener('click',()=>setExpression(b.dataset.expression)));
+document.getElementById('mirror').addEventListener('click',()=>{ mirror=!mirror; setToggle('mirror',mirror); });
+document.getElementById('rotate').addEventListener('click',()=>{ rotate=!rotate; setToggle('rotate',rotate); });
+document.getElementById('fullscreen').addEventListener('click',()=>{ if (!document.fullscreenElement) stage.requestFullscreen(); else document.exitFullscreen(); });
+document.addEventListener('keydown',e=>{
+  if (['1','2','3'].includes(e.key)) setExpression(({1:'neutral',2:'happy',3:'surprised'})[e.key]);
+  if (e.key.toLowerCase()==='m') { mirror=!mirror; setToggle('mirror',mirror); }
+  if (e.key.toLowerCase()==='r') { rotate=!rotate; setToggle('rotate',rotate); }
+  if (e.key.toLowerCase()==='f') { if (!document.fullscreenElement) stage.requestFullscreen(); else document.exitFullscreen(); }
+});
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
