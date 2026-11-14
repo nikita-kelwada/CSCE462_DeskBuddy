@@ -1,0 +1,2 @@
+# Simulation display/audio; headless mock and unittest use only the standard library.
+pygame>=2.5,<3

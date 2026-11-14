@@ -1,0 +1,100 @@
+"""Fail-closed safety monitor. Any trip requires a deliberate reset after settling."""
+import logging
+import math
+import threading
+import time
+
+log = logging.getLogger(__name__)
+
+
+class SafetyMonitor:
+    def __init__(self, motors, source, ranges, camera, config):
+        self.motors, self.source, self.ranges = motors, source, ranges
+        self.camera, self.config = camera, config
+        self.lock = threading.RLock()
+        self.reason = 'Startup: inspect surface and reset'
+        self.healthy_since = None
+        self.last_check = None
+        self.previous_edges = None
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name='safety', daemon=True)
+
+    def trip(self, reason):
+        with self.lock:
+            if self.reason != reason:
+                log.warning('Safety stop: %s', reason)
+            self.reason = reason
+            self.healthy_since = None
+            self.motors.emergency_stop()
+
+    def check(self, now=None):
+        with self.lock:
+            try:
+                edges = self.source.read_cliffs()
+                if edges != self.previous_edges:
+                    log.debug('Cliffs: %s', edges)
+                    self.previous_edges = edges.copy()
+                reading = self.ranges.snapshot()
+                person = self.camera.snapshot()
+                if now is None:
+                    now = time.monotonic()
+                if not edges or any(type(value) is not bool for value in edges.values()):
+                    fault = 'Cliff sensor invalid'
+                elif any(edges.values()):
+                    fault = 'Desk edge detected; reposition manually'
+                elif (not reading.valid or reading.distance_m is None
+                      or not math.isfinite(reading.distance_m)
+                      or not self.config.min_range_m <= reading.distance_m <= self.config.max_range_m
+                      or not 0 <= now - reading.timestamp <= self.config.sensor_timeout):
+                    fault = 'Range sensor invalid or stale'
+                elif not person.valid or not 0 <= now - person.timestamp <= self.config.camera_timeout:
+                    fault = 'Camera invalid or stale'
+                elif not self.motors.watchdog(now):
+                    fault = 'Control command timeout'
+                elif self.last_check is not None and now - self.last_check > self.config.command_timeout:
+                    fault = 'Safety monitor missed deadline'
+                else:
+                    fault = None
+                self.last_check = now
+                if fault:
+                    self.trip(fault)
+                    return False
+                if self.healthy_since is None:
+                    self.healthy_since = now
+                return True
+            except Exception:
+                log.exception('Safety sensor failure')
+                self.trip('Safety sensor exception')
+                return False
+
+    def reset(self, now=None):
+        with self.lock:
+            healthy = self.check(now)
+            if now is None:
+                now = time.monotonic()
+            if (not healthy or self.healthy_since is None
+                    or now - self.healthy_since < self.config.safe_settle):
+                return False
+            self.reason = ''
+            self.motors.arm(now)
+            log.info('Safety reset; motor commands enabled')
+            return True
+
+    def start(self):
+        self.thread.start()
+
+    def _run(self):
+        try:
+            while not self.stop_event.is_set():
+                self.check()
+                self.stop_event.wait(1 / self.config.safety_hz)
+        except BaseException:
+            log.exception('Safety monitor terminated')
+        finally:
+            self.motors.emergency_stop()
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=1)
+        self.motors.emergency_stop()

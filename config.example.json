@@ -1,0 +1,13 @@
+{
+  "motor_backend": "unconfigured",
+  "left_pins": [],
+  "right_pins": [],
+  "cliff_pins": {},
+  "footprint_verified": false,
+  "rear_verified": false,
+  "tof_backend": "unconfigured",
+  "camera_backend": "usb",
+  "tap_pin": null,
+  "fullscreen": true,
+  "mirror": false
+}
