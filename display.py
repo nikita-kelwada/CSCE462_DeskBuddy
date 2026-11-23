@@ -125,4 +125,6 @@ class Display:
         pygame.display.flip()
 
     def close(self):
-        self.pygame.quit()
+        # Closing only the LED window must not shut down the robot speaker mixer.
+        self.pygame.display.quit()
+        self.pygame.font.quit()

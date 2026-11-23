@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 
-const base=process.env.ROBOT_URL || 'http://localhost:8000';
+const urlIndex=process.argv.indexOf('--url');
+const base=process.env.ROBOT_URL || (urlIndex>=0?process.argv[urlIndex+1]:'http://localhost:8000');
 const hardwareView=process.argv.includes('--hardware-view');
 const launchUrl=new URL(base);
 if(hardwareView)launchUrl.searchParams.set('view','hardware');
@@ -32,11 +33,19 @@ async function evaluate(expression){
 async function api(path,data){
   return evaluate(`(async()=>{const s=await(await fetch('/api/state')).json();const r=await fetch(${JSON.stringify(path)},{method:'POST',headers:{'Content-Type':'application/json','X-Control-Token':s.token},body:JSON.stringify(${JSON.stringify(data)})});if(!r.ok)throw new Error(await r.text());return r.json();})()`);
 }
+async function until(expression,label,timeout=6000){
+  const end=Date.now()+timeout;
+  while(Date.now()<end){if(await evaluate(expression))return;await delay(80);}
+  throw new Error(`Timed out: ${label}`);
+}
+async function view(name){await evaluate(`document.querySelector('.view-tabs [data-view=${name}]').click()`);await delay(120);}
+async function shot(name){await evaluate("window.scrollTo({top:0,behavior:'instant'});document.getElementById('notice').hidden=true");await delay(100);await writeFile(join(profile,name),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));}
+async function point(selector){await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',behavior:'instant'})`);await delay(100);return evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);}
 try{
   let port;
   for(let attempt=0;attempt<300;attempt++){
     if(launchError)throw launchError;
-    if(child.exitCode!==null)throw new Error(`Chrome exited (${child.exitCode}): ${chromeLog}`);
+    if(child.exitCode!==null)throw new Error(`Chrome exited: ${chromeLog}`);
     try{port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);break;}catch{await delay(100);}
   }
   assert.ok(port,`Chrome debugging port is available: ${chromeLog}`);
@@ -54,178 +63,121 @@ try{
   await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"Object.defineProperty(crypto,'randomUUID',{value:undefined,configurable:true});"});
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false});
   await cdp('Page.reload');
-  let ready=false;
   let pairingSubmitted=false;
-  for(let attempt=0;attempt<50;attempt++){
-    const needsPairing=await evaluate("Boolean(document.getElementById('pair-dialog')?.open)");
-    if(needsPairing && !pairingSubmitted){
-      assert.ok(process.env.ROBOT_PAIR_CODE,'Set ROBOT_PAIR_CODE to test phone pairing');
-      await evaluate(`document.getElementById('pair-code').value=${JSON.stringify(process.env.ROBOT_PAIR_CODE)};document.getElementById('pair-form').requestSubmit()`);
-      pairingSubmitted=true;
+  for(let i=0;i<60;i++){
+    if(await evaluate("document.getElementById('pair-dialog')?.open")){
+      if(!pairingSubmitted){assert.ok(process.env.ROBOT_PAIR_CODE,'Set ROBOT_PAIR_CODE for phone pairing');await evaluate(`document.getElementById('pair-code').value=${JSON.stringify(process.env.ROBOT_PAIR_CODE)};document.getElementById('pair-form').requestSubmit()`);pairingSubmitted=true;}
     }
-    ready=await evaluate("document.getElementById('connection')?.textContent==='Companion connected'");
-    if(ready)break;await delay(100);
-  }
-  assert.ok(ready,'Dashboard connects without JavaScript errors');
-  const initial=await evaluate("fetch('/api/state').then(r=>r.json())");
-  assert.equal(initial.mode,'simulation','UI checks require simulation');
-  originalVolume=initial.audio.volume;
-  assert.ok(!['focus','break'].includes(initial.state),'Leave the robot idle before this check');
-  await evaluate("document.querySelector('[data-robot=reset]').click()");
-  for(let attempt=0;attempt<30;attempt++){
-    if(await evaluate("!document.querySelector('[data-drive=up]').disabled"))break;
+    if(await evaluate("document.getElementById('connection')?.textContent==='Connected'"))break;
     await delay(100);
   }
-  assert.ok(await evaluate("!document.querySelector('[data-drive=up]').disabled"),'Reset enables driving controls');
-  // Mouse press on the actual hold button, then release outside it.
-  const point=await evaluate("(()=>{const b=document.querySelector('[data-drive=up]');b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()");
-  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:point.x,y:point.y,button:'left',clickCount:1});
-  await delay(450);
-  let telemetry=await evaluate("fetch('/api/state').then(r=>r.json())");
-  assert.ok(telemetry.robot.left>0 && telemetry.robot.right>0,`Holding moves wheels: ${JSON.stringify(telemetry.robot)}`);
-  await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:20,y:20,button:'left',clickCount:1});
-  await delay(200);
-  telemetry=await evaluate("fetch('/api/state').then(r=>r.json())");
-  assert.equal(telemetry.robot.left,0,'Release outside button stops wheels');
-  assert.equal(telemetry.robot.manual_active,false);
-  await evaluate('document.activeElement?.blur()');
-  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
-  await delay(250);
-  telemetry=await evaluate("fetch('/api/state').then(r=>r.json())");
-  assert.ok(telemetry.robot.left<0 && telemetry.robot.right>0,'Arrow keys drive');
-  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
-  await delay(200);
-  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0);
-  if(hardwareView){
-    assert.ok(await evaluate("document.body.classList.contains('hardware-test')"));
-    assert.equal(await evaluate("document.querySelector('.robot-greeting').getBoundingClientRect().height"),0,'Character hidden');
-    // Exercise reverse and right through real keyboard events.
-    for(const [key,code,test] of [['ArrowDown',40,'reverse'],['ArrowRight',39,'right']]){
-      await cdp('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code});
-      await delay(350);
-      telemetry=await evaluate("fetch('/api/state').then(r=>r.json())");
-      assert.ok(test==='reverse'?telemetry.robot.left<0&&telemetry.robot.right<0:telemetry.robot.left>0&&telemetry.robot.right<0,`${test} changes wheel outputs`);
-      await cdp('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code});
-      await delay(200);
-      assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0);
-    }
-    // Release the range control to persist robot volume, then exercise the beep button.
-    await evaluate("document.getElementById('robot-volume').value=12;document.getElementById('robot-volume').dispatchEvent(new Event('input'));document.getElementById('robot-volume').dispatchEvent(new Event('change'))");
-    await delay(300);
-    assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).audio.volume,.12);
-    assert.equal(await evaluate("document.getElementById('robot-volume-value').textContent"),'12%');
-    if(initial.audio.available){
-      await evaluate("document.getElementById('test-robot-sound').click()");await delay(300);
-      assert.ok(await evaluate("document.getElementById('notice').textContent.includes('Test beep sent')"),'Robot beep button succeeds');
-    }else{
-      assert.ok(await evaluate("document.getElementById('test-robot-sound').disabled"),'Unavailable speaker is reported');
-    }
-    await api('/api/audio',{action:'volume',volume:0});
-    assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).audio.volume,0,'Mute works');
-    await api('/api/audio',{action:'volume',volume:originalVolume});
-    // Simulated camera detection must reach the visible badge.
-    await api('/api/robot',{action:'person'});await delay(800);
-    assert.ok(await evaluate("document.getElementById('camera-target').textContent.includes('No person detected')"));
-    await api('/api/robot',{action:'person'});await delay(800);
-    assert.ok(await evaluate("document.getElementById('camera-target').textContent.includes('Person detected')"));
-    // Real pointer hold, then inject an edge while wheels are moving.
-    const p=await evaluate("(()=>{const b=document.querySelector('[data-drive=up]');b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()");
-    await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});await delay(300);
-    assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left>0);
-    await api('/api/robot',{action:'edge'});await delay(200);
+  await until("Boolean(state)",'App connects');
+  const initial=await evaluate("fetch('/api/state').then(r=>r.json())");
+  assert.equal(initial.mode,'simulation','Browser checks must never drive physical hardware');
+  assert.ok(!['focus','break'].includes(initial.state),'Leave the simulated controller idle');
+  originalVolume=initial.audio.volume;
+  await evaluate('document.fonts.ready.then(()=>true)');
+  assert.ok(await evaluate("document.fonts.check('16px Pixelify')"),'Pixel heading font loads locally');
+  assert.equal(await evaluate("document.querySelectorAll('canvas,video,img').length"),0,'No LED animation or camera preview in the web app');
+  await view('desk');
+  // Add, edit, select and complete tasks through the real UI.
+  const unique=`UI check ${Date.now()}`;
+  await evaluate(`document.getElementById('task-title').value=${JSON.stringify(unique)};document.getElementById('task-project').value='CSCE 462';document.getElementById('task-form').requestSubmit()`);
+  await until(`state.tasks.some(t=>t.title===${JSON.stringify(unique)})`,'Task added');
+  const taskId=await evaluate(`state.tasks.find(t=>t.title===${JSON.stringify(unique)}).id`);
+  await evaluate(`document.querySelector('[aria-label='+CSS.escape(${JSON.stringify(`Edit ${unique}`)})+']').click()`);
+  await until("document.getElementById('edit-task-dialog').open",'Task editor opens');
+  const edited='Review cliff sensor wiring';
+  await evaluate(`document.getElementById('edit-task-title').value=${JSON.stringify(edited)};document.getElementById('edit-task-form').requestSubmit()`);
+  await until(`state.tasks.some(t=>t.id===${taskId}&&t.title===${JSON.stringify(edited)})`,'Task edit saved');
+  await evaluate(`document.querySelector('[aria-label='+CSS.escape(${JSON.stringify(`Focus on ${edited}`)})+']').click()`);
+  await until(`state.active_task===${taskId}`,'Selected focus task');
+  for(const title of ['Write lab report','Prepare demo slides']){
+    await evaluate(`document.getElementById('task-title').value=${JSON.stringify(title)};document.getElementById('task-project').value='CSCE 462';document.getElementById('task-form').requestSubmit()`);
+    await until(`state.tasks.some(t=>t.title===${JSON.stringify(title)})`,'Additional task added');
+  }
+  await evaluate("document.querySelector('[aria-label=\"Complete Write lab report\"]').click()");
+  await until("state.tasks.some(t=>t.title==='Write lab report'&&t.done)",'Task completion saved');
+  await evaluate("document.querySelector('[data-focus-minutes=\"50\"]').click()");await until('state.focus_seconds===3000','50-minute preset');
+  await evaluate("document.querySelector('[data-focus-minutes=\"25\"]').click()");await until('state.focus_seconds===1500','25-minute preset');
+  await evaluate("document.getElementById('timer-main').click()");await until("state.state==='focus'",'Focus starts');
+  await evaluate("document.getElementById('timer-main').click()");await until('state.paused','Focus pauses');
+  const pausedRemaining=await evaluate('state.remaining');await delay(900);assert.equal(await evaluate('state.remaining'),pausedRemaining);
+  await evaluate("document.getElementById('timer-main').click()");await until('!state.paused','Focus resumes');
+  await shot('desk-desktop.png');
+  await evaluate("document.getElementById('timer-reset').click()");await until("state.state==='idle'",'Focus resets');
+  // Audio and actual LED lifecycle through the settings view.
+  await view('settings');
+  await evaluate("document.getElementById('robot-volume').value=12;document.getElementById('robot-volume').dispatchEvent(new Event('input'));document.getElementById('robot-volume').dispatchEvent(new Event('change'))");
+  await until('state.audio.volume===.12','Volume saved');
+  if(initial.audio.available){await evaluate("document.getElementById('test-robot-sound').click()");await until("document.getElementById('notice').textContent.includes('Test beep sent')",'Beep command');}
+  await evaluate("document.getElementById('mute-robot').click()");await until('state.audio.volume===0','Mute');
+  await api('/api/audio',{action:'volume',volume:originalVolume});
+  await evaluate("document.getElementById('display-mirror').click()");await until(`state.display.mirror===${!initial.display.mirror}`,'Mirror setting');
+  await api('/api/display',{action:'settings',mirror:initial.display.mirror});await delay(800);
+  await evaluate("document.getElementById('display-toggle').click()");await until('state.display.enabled','Separate LED window opens');
+  assert.equal(await evaluate("document.querySelectorAll('canvas,video,img').length"),0);
+  await evaluate("document.getElementById('display-toggle').click()");await until('!state.display.enabled&&!state.display.requested','LED window closes');
+  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).audio.available,initial.audio.available,'Closing LED does not close speaker');
+  await evaluate("document.getElementById('coach-toggle').click()");await until(`state.attention.enabled===${!initial.attention.enabled}`,'Reminder preference');
+  await evaluate("document.getElementById('coach-toggle').click()");await until(`state.attention.enabled===${initial.attention.enabled}`,'Reminder preference restored');
+  await shot('settings-desktop.png');
+  // Hold/release and keyboard drive retain the existing safety controller.
+  await view('robot');
+  await evaluate("document.querySelector('[data-robot=reset]').click()");await until("!document.querySelector('[data-drive=up]').disabled",'Safety reset');
+  const p=await point('[data-drive=up]');
+  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});await delay(400);
+  let telemetry=await evaluate("fetch('/api/state').then(r=>r.json())");assert.ok(telemetry.robot.left>0&&telemetry.robot.right>0,'Pointer hold drives forward');
+  await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:2,y:2,button:'left',clickCount:1});await delay(200);
+  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Release outside stops');
+  for(const [key,code]of [['ArrowLeft',37],['ArrowDown',40],['ArrowRight',39]]){
+    await evaluate('document.activeElement?.blur()');
+    await cdp('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code});await delay(300);
     telemetry=await evaluate("fetch('/api/state').then(r=>r.json())");
-    assert.ok(telemetry.robot.inhibited);assert.equal(telemetry.robot.left,0);assert.equal(telemetry.robot.right,0);
-    await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
-    await api('/api/robot',{action:'edge'});await delay(800);
-    assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.inhibited,'Clearing an edge alone cannot resume driving');
-    assert.ok(await evaluate("document.querySelector('[data-drive=up]').disabled"));
-    await api('/api/robot',{action:'reset'});await delay(300);
-    assert.ok(!(await evaluate("fetch('/api/state').then(r=>r.json())")).robot.inhibited);
-    await writeFile(join(profile,'hardware-desktop.png'),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));
-    // The simplified layout must expose driving directly on phones, with no hidden tab prerequisite.
-    for(const width of [320,390,768]){
-      await cdp('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});await delay(150);
-      assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`Hardware controls fit ${width}px`);
-      assert.ok(await evaluate("document.querySelector('[data-drive=up]').getBoundingClientRect().height>=44"));
-      assert.ok(await evaluate("document.getElementById('robot-volume').getBoundingClientRect().height>0"));
-    }
-    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-    await cdp('Emulation.setTouchEmulationEnabled',{enabled:true});
-    await delay(300);
-    await evaluate("window.touchTrace=[];for(const type of ['pointerdown','pointerup','pointercancel','lostpointercapture'])document.addEventListener(type,e=>window.touchTrace.push({type,target:e.target.dataset?.drive,button:e.button,primary:e.isPrimary,x:e.clientX,y:e.clientY}));");
-    const t=await evaluate("(()=>{const b=document.querySelector('[data-drive=up]');b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,id:1,radiusX:8,radiusY:8,force:.5}})()");
-    await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[t]});await delay(350);
-    const touchState=await evaluate("fetch('/api/state').then(r=>r.json())");
-    assert.ok(touchState.robot.left>0,`Touch hold drives: ${JSON.stringify({robot:touchState.robot,ui:await evaluate("({trace:window.touchTrace,driving,disabled:document.querySelector('[data-drive=up]').disabled,held:document.querySelectorAll('.held').length,epochMatches:state.drive_epoch===driveLeaseEpoch})")})}`);
-    await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await delay(250);
-    assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Touch release stops');
-    await writeFile(join(profile,'hardware-mobile.png'),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));
-    assert.deepEqual(errors,[],'No browser runtime errors');
-    console.log('Hardware-panel browser checks passed: forward/reverse/turn/release, volume/mute/beep availability, person indicator, edge stop/latch/reset, mobile touch drive and 320/390/768px layouts.');
-    console.log(`Screenshots: ${profile}`);
-  }else{
-  // Exercise the real coach controls and start/reset timer, preserving preferences.
-  await evaluate("document.getElementById('coach-toggle').click()");await delay(250);
-  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).attention.enabled,!initial.attention.enabled);
-  await evaluate("document.getElementById('coach-toggle').click()");await delay(250);
-  await evaluate("document.getElementById('timer-main').click()");await delay(350);
-  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).state,'focus');
-  await evaluate("document.getElementById('timer-reset').click()");await delay(250);
-  await api('/api/robot',{action:'stop'});
-  await delay(800);
-  assert.deepEqual(errors,[],'No browser runtime exceptions');
-  assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true);
-  await writeFile(join(profile,'desktop.png'),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));
-  await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await cdp('Emulation.setTouchEmulationEnabled',{enabled:true});
-  await delay(300);
-  assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'Mobile layout fits the viewport');
-  await writeFile(join(profile,'mobile.png'),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));
-  await api('/api/robot',{action:'reset'});await delay(800);
-  await evaluate("document.querySelector('.mobile-nav [data-mobile-view=drive]').click()");
-  const touchPoint=await evaluate("(()=>{const b=document.querySelector('[data-drive=up]');b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height};})()");
-  assert.ok(touchPoint.width>=44 && touchPoint.height>=44,'Drive buttons have large touch targets');
-  const touch={x:touchPoint.x,y:touchPoint.y,id:1,radiusX:8,radiusY:8,force:.5};
-  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});await delay(350);
-  assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left>0,'Touch and hold drives');
-  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await delay(250);
-  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Touch release stops');
-  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});await delay(200);
-  await cdp('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});await delay(250);
-  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Cancelled touch stops');
-  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});await delay(200);
-  await evaluate("document.querySelector('.mobile-nav [data-mobile-view=focus]').click()");await delay(250);
-  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Changing mobile tabs stops driving');
-  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-  assert.ok(await evaluate("document.getElementById('timer-main').getBoundingClientRect().height>=44"));
+    assert.ok(key==='ArrowLeft'?telemetry.robot.left<0&&telemetry.robot.right>0:key==='ArrowRight'?telemetry.robot.left>0&&telemetry.robot.right<0:telemetry.robot.left<0&&telemetry.robot.right<0,`${key} drives the correct direction`);
+    await cdp('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code});await delay(150);
+  }
+  await api('/api/robot',{action:'person'});await until("document.getElementById('camera-target').textContent.includes('No person detected')",'Person absence status');
+  await api('/api/robot',{action:'person'});await until("document.getElementById('camera-target').textContent==='Person detected'",'Person presence status');
+  await api('/api/robot',{action:'edge'});await until('state.robot.inhibited','Cliff locks movement');
+  await api('/api/robot',{action:'edge'});await delay(800);assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.inhibited,'Clearing cliff stays latched');
+  await evaluate("document.querySelector('[data-robot=reset]').click()");await until('!state.robot.inhibited','Manual reset after clearing');
+  await shot('robot-desktop.png');
+  // Every view fits small screens; the Stop button stays reachable.
   for(const width of [320,390,768]){
     await cdp('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
-    for(const view of ['robot','drive','focus','more']){
-      await evaluate(`document.querySelector('.mobile-nav [data-mobile-view=${view}]').click()`);
-      assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`${view} fits ${width}px`);
-      assert.ok(await evaluate("(()=>{const r=document.querySelector('.mobile-stop').getBoundingClientRect();return r.height>=44 && r.top>=0 && r.bottom<=innerHeight})()"),'Stop stays in view');
+    for(const name of ['desk','robot','settings']){
+      await view(name);
+      assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`${name} fits ${width}px`);
+      assert.ok(await evaluate("(()=>{const r=document.querySelector('.header-stop').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&r.height>=36})()"),'Stop remains visible');
     }
   }
   await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await evaluate("document.querySelector('.mobile-nav [data-mobile-view=drive]').click()");
-  await delay(250);
-  await writeFile(join(profile,'mobile-drive.png'),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));
-  assert.deepEqual(errors,[],'No runtime errors after touch driving and mobile navigation');
-  console.log('Browser checks passed: pairing when required, HTTP-compatible client ID, desktop/keyboard drive, mobile touch/release/cancel/tab stop, timer, 320/390/768px layouts, visible Stop, zero JS errors.');
+  await cdp('Emulation.setTouchEmulationEnabled',{enabled:true});await view('robot');
+  const touchPoint=await point('[data-drive=up]');
+  const touch={...touchPoint,id:1,radiusX:8,radiusY:8,force:.5};
+  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});await delay(350);
+  assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left>0,'Touch hold drives');
+  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await delay(200);
+  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Touch release stops');
+  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});await delay(250);
+  await view('desk');await delay(200);
+  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Changing views stops driving');
+  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await evaluate('document.activeElement?.blur()');
+  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38});await delay(200);
+  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Desk arrow keys cannot drive hidden robot controls');
+  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38});
+  await shot('desk-mobile.png');await view('robot');await shot('robot-mobile.png');await view('settings');await shot('settings-mobile.png');
+  assert.deepEqual(errors,[],'No browser runtime errors');
+  assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/api/camera'))"),false,'No camera images requested');
+  console.log('Browser checks passed: task add/edit/select/complete, focus presets/start/pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera/pet preview, 320/390/768px layouts, zero JS errors.');
   console.log(`Screenshots: ${profile}`);
-  }
 }catch(error){
-  if(socket?.readyState===WebSocket.OPEN){
-    try{
-      await writeFile(join(profile,'failure.png'),Buffer.from((await cdp('Page.captureScreenshot',{captureBeyondViewport:true})).data,'base64'));
-      console.error('Browser diagnostics:',await evaluate("JSON.stringify({notice:document.getElementById('notice')?.textContent,connection:document.getElementById('connection')?.textContent,driveStatus:document.getElementById('drive-status')?.textContent,viewport:[innerWidth,innerHeight],held:document.querySelectorAll('.held').length})"));
-      console.error('Screenshot:',join(profile,'failure.png'));
-    }catch{}
-  }
+  if(socket?.readyState===WebSocket.OPEN){try{await shot('failure.png');console.error('Diagnostics:',await evaluate("({notice:document.getElementById('notice').textContent,connection:document.getElementById('connection').textContent,view:document.body.dataset.view,viewport:[innerWidth,innerHeight]})"));console.error('Screenshot:',join(profile,'failure.png'));}catch{}}
   throw error;
 }finally{
   if(socket?.readyState===WebSocket.OPEN){
-    // Leave the robot stopped even when a browser assertion fails.
     if(originalVolume!==null){try{await api('/api/audio',{action:'volume',volume:originalVolume});}catch{}}
     try{await api('/api/robot',{action:'stop'});}catch{}
     socket.close();

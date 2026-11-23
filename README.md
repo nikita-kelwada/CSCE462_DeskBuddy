@@ -47,6 +47,15 @@ implemented versus still dependent on the physical parts, and the
 The second command writes a reproducible software-only report under
 `data/validation/`. The software results are not a claim of 80% physical completion.
 
+## Web control panel
+
+The web app now uses a pixel-style interface matching the cat assets. **Desk**
+contains tasks and focus sessions; **Robot** contains movement and sensors;
+**Settings** contains sound, the separate LED window and reminder preferences.
+Task names/projects can be edited. The LED window can be opened/closed from the
+app; closing it leaves the timer and speaker running. No pet animation or camera
+preview appears in the browser. See [web app guide](docs/WEB_APP.md).
+
 ## Robot control app
 
 This is a **mobile productivity helper robot**. Its app is the control panel for
@@ -59,14 +68,13 @@ python3 web_app.py
 ```
 
 Open **http://localhost:8000**. No extra web dependencies are needed. The app starts
-in simulation with the wheels inhibited and following off. The main panel contains
+in simulation with the wheels inhibited and following off. The Robot view contains
 person detection status, a hold-to-drive pad, wheel power slider, signed wheel PWM telemetry,
 individual cliff/IR readings, safety reset, and emergency stop.
 
 ### Drive from the app
 
-After inspecting the surface and waiting for healthy readings, press **Reset safety
-latch**. Hold a direction button or an arrow key (outside text fields) to move;
+Select the **Robot** tab. After inspecting the surface and waiting for healthy readings, press **Reset safety**. Hold a direction button or an arrow key (outside text fields) to move;
 release it to stop. **Space** (outside focused controls) triggers the emergency stop.
 The center stop button stops driving without latching a fault. Changing tabs,
 losing window focus, releasing touch, or leaving the page sends a stop. Manual
@@ -497,15 +505,15 @@ source .venv/bin/activate
 python web_app.py --hardware --config config.local.json --sound
 ```
 
-Open **http://localhost:8000** in the Pi browser. Hardware mode shows the camera,
-wheel controls, safety readings, and speaker controls. There is no Pygame character
+Open **http://localhost:8000** in the Pi browser. The Robot view shows detection status, wheel controls and safety readings. Settings
+contains speaker and separate LED controls. There is no Pygame character
 window without `--display`. Automatic following/facing are off by default; leave
 `autonomy_enabled` false in the configuration for manual testing.
 
 With the robot secured and wheels lifted, verify healthy sensors and click
 **Reset safety latch**. Hold ↑ for forward or ↓ for reverse, and release to stop.
 The wheel power slider adjusts drive power. Reverse requires verified rear sensor
-coverage (`rear_verified`); faults still inhibit every direction. The camera badge
+coverage (`rear_verified`); faults still inhibit every direction. The person detection status
 changes between **Person detected** and **No person detected** as you enter/leave
 view. A camera failure shows **Camera unavailable** and inhibits movement.
 
@@ -522,10 +530,10 @@ To try the same controls before hardware is configured:
 python web_app.py --sound
 ```
 
-Open **http://localhost:8000/?view=hardware** for the simplified layout with mock
-wheels/camera and real local sound. For a real-camera check with mock wheels use
+Open **http://localhost:8000/?view=hardware** to select the Robot view directly
+with mock wheels/sensors and real local sound. For a real-camera check with mock wheels use
 `python web_app.py --live-camera --config config.local.json --sound` and the same
-URL. The `?view=hardware` setting changes the layout only; the hardware/simulation
+URL. The `?view=hardware` setting selects a view only; the hardware/simulation
 badge always reflects the actual output mode.
 
 To run a browser check of this simplified panel against an idle simulated server:

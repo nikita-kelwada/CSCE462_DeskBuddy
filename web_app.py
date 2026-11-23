@@ -46,6 +46,8 @@ class Dashboard:
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
                 setattr(config, key, value)
+            elif key in ('display_mirror','display_rotate_180') and value in (0,1):
+                setattr(config,key.removeprefix('display_'),bool(value))
         try:
             config.validate(hardware)
             self.app = Application(config, hardware=hardware, headless=not display, mute=not sound,
@@ -54,6 +56,8 @@ class Dashboard:
             self.db.close()
             raise
         self.app.follow = False
+        self.display_requested = display
+        self.display_error = None
         self.active_task = None
         self.session_task = ''
         self.session_seconds = config.focus_seconds
@@ -116,13 +120,37 @@ class Dashboard:
 
     def display_step(self):
         """SDL window/event handling stays on the main thread (including macOS)."""
+        with self.lock:
+            if self.display_requested and self.app.display is None:
+                try:
+                    from display import Display
+                    self.app.display = Display(self.app.config)
+                    self.display_error = None
+                except Exception:
+                    logging.exception('LED display could not open')
+                    try:
+                        import pygame
+                        pygame.display.quit()
+                        pygame.font.quit()
+                    except ImportError:
+                        pass
+                    self.display_requested = False
+                    self.display_error = 'The LED window could not open. Check the connected display and desktop session.'
+                    self.app.notify('display',self.display_error)
+            elif not self.display_requested and self.app.display is not None:
+                self.app.display.close()
+                self.app.display = None
         if not self.app.display:
             return
         for action in self.app.display.events():
             try:
                 if action in ('quit', 'q'):
-                    self.app.safety.trip('Display closed')
-                    self.app.shutdown_event.set()
+                    with self.lock:
+                        self.revoke_drive()
+                        self.display_requested = False
+                        self.app.display.close()
+                        self.app.display = None
+                    return
                 elif action in ('space', 'x', 't', 'a'):
                     self.command('/api/robot', {'action': {'space':'stop', 'x':'reset', 't':'tap', 'a':'follow'}[action]})
                 elif action == 'f':
@@ -132,6 +160,8 @@ class Dashboard:
                 elif action in ('m', 'r'):
                     with self.lock:
                         self.app.handle(action, time.monotonic())
+                        self.app.config.mirror = self.app.display.mirror
+                        self.app.config.rotate_180 = self.app.display.rotate
             except ValueError as exc:
                 with self.lock:
                     self.app.notify('companion', str(exc))
@@ -184,6 +214,9 @@ class Dashboard:
             return {'token': self.token, 'mode': 'hardware' if a.hardware else 'simulation',
                     'camera_mode': 'live' if a.live_camera else 'simulation',
                     'audio': {'available': a.audio.pygame is not None, 'volume': a.audio.volume},
+                    'display': {'enabled': a.display is not None, 'requested':self.display_requested,
+                                'error':self.display_error, 'mirror':a.config.mirror,
+                                'rotate_180':a.config.rotate_180},
                     'drive_epoch': self.drive_epoch,
                     'error': self.error, 'state': a.companion.state.value,
                     'remaining': a.companion.timer.remaining(now),
@@ -231,6 +264,23 @@ class Dashboard:
                 self.drive_sequences[client] = sequence
                 a.drive(direction, now, data.get('speed'))
                 self.drive_owner = None if direction == 'stop' else client
+            elif path == '/api/display':
+                action = data.get('action')
+                if action in ('open','close'):
+                    self.revoke_drive()
+                    self.display_requested = action == 'open'
+                    self.display_error = None
+                elif action == 'settings':
+                    values = {name:data[name] for name in ('mirror','rotate_180') if name in data}
+                    if not values or any(type(value) is not bool for value in values.values()):
+                        raise ValueError('Display settings must be booleans.')
+                    for name,value in values.items():
+                        setattr(a.config,name,value)
+                        self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(f'display_{name}',int(value)))
+                        if a.display is not None:
+                            setattr(a.display,'rotate' if name == 'rotate_180' else name,value)
+                else:
+                    raise ValueError('Unknown display action.')
             elif path == '/api/audio':
                 action = data.get('action')
                 if action == 'volume':
@@ -305,6 +355,14 @@ class Dashboard:
                             self.active_task = None
                     elif action == 'select':
                         self.active_task = task_id
+                    elif action == 'edit':
+                        title = data.get('title')
+                        project = data.get('project','Personal')
+                        if (not isinstance(title,str) or not 1 <= len(title.strip()) <= 200
+                                or not isinstance(project,str) or len(project.strip()) > 60):
+                            raise ValueError('Use a title of 1–200 characters and a project up to 60.')
+                        self.db.execute('UPDATE tasks SET title=?,project=? WHERE id=?',
+                                        (title.strip(),project.strip() or 'Personal',task_id))
                     else:
                         raise ValueError('Unknown task action.')
                 self.db.commit()
@@ -329,7 +387,7 @@ class Dashboard:
                     self.session_seconds = a.config.focus_seconds
                     self.revoke_drive()
                     a.companion.transition(State.FOCUS, now)
-                    a.notify('focus', 'Focus started. I’ll watch the timer and check in gently.')
+                    a.notify('focus', 'Focus session started.')
                 elif action == 'pause':
                     if a.companion.state not in (State.FOCUS, State.BREAK):
                         raise ValueError('Start a timer first.')
@@ -346,7 +404,7 @@ class Dashboard:
                     a.companion.transition(State.BREAK, now)
                     self.revoke_drive()
                     a.facing.request('break', now)
-                    a.notify('companion', 'Break time. Stretch, breathe, and rest your eyes.')
+                    a.notify('companion', 'Break session started.')
                 else:
                     raise ValueError('Unknown timer action.')
             elif path == '/api/robot':
@@ -388,7 +446,7 @@ class Dashboard:
                         raise ValueError('End the current timer before changing companion modes.')
                     self.revoke_drive()
                     a.handle(key, now)
-                    a.notify('companion', 'Rest mode enabled.' if action == 'sleep' else 'Hello! I’m ready to help.')
+                    a.notify('companion', 'Rest mode enabled.' if action == 'sleep' else 'Companion awake.')
                 else:
                     previous_follow = a.follow
                     if action in ('stop', 'follow'):
@@ -398,7 +456,7 @@ class Dashboard:
                     else:
                         a.handle(key, now)
                     if action == 'tap':
-                        a.notify('reaction', 'Hello! A little encouragement from your companion.')
+                        a.notify('reaction', 'Tap acknowledged.')
             else:
                 raise ValueError('Unknown API endpoint.')
             if path != '/api/drive':
@@ -499,6 +557,9 @@ class Handler(BaseHTTPRequestHandler):
         files = {'/': ('index.html', 'text/html; charset=utf-8'),
                  '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
                  '/style.css': ('style.css', 'text/css; charset=utf-8')}
+        files['/fonts/PixelifySans.ttf'] = ('fonts/PixelifySans.ttf','font/ttf')
+        if path == '/ui-atlas.png':
+            return self.send(200,(ROOT/'CatMegaFree'/'CatUIFree'/'free.png').read_bytes(),'image/png')
         files['/robot'] = ('index.html', 'text/html; charset=utf-8')
         if path in files:
             filename, mime = files[path]
@@ -604,9 +665,8 @@ def main():
         server_thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval':0.2}, daemon=True)
         server_thread.start()
         while not dashboard.app.shutdown_event.is_set() and not dashboard.stop.is_set():
-            if args.display:
-                dashboard.display_step()
-            dashboard.app.shutdown_event.wait(1 / config.fps if args.display else .1)
+            dashboard.display_step()
+            dashboard.app.shutdown_event.wait(1 / config.fps if dashboard.app.display else .1)
         return 1 if dashboard.error else 0
     finally:
         if deadline_timer:

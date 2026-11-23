@@ -1,0 +1,99 @@
+"""Task editing and LED window controls; no physical robot outputs."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from config import Config
+from web_app import Dashboard
+
+
+class WebControlTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.path=Path(self.temp.name)/'app.sqlite3'
+        self.dashboard=Dashboard(Config(),self.path)
+
+    def tearDown(self):
+        self.dashboard.close();self.temp.cleanup()
+
+    def test_edit_selected_completed_task_preserves_identity_and_progress(self):
+        d=self.dashboard
+        d.command('/api/tasks',{'title':'First draft','project':'Lab'})
+        task_id=d.snapshot()['tasks'][0]['id']
+        d.command('/api/tasks',{'action':'select','id':task_id})
+        d.command('/api/tasks',{'action':'toggle','id':task_id})
+        state=d.command('/api/tasks',{'action':'edit','id':task_id,'title':'Final draft','project':'CSCE 462'})
+        self.assertEqual(state['active_task'],task_id)
+        self.assertEqual(state['tasks'][0],dict(id=task_id,title='Final draft',project='CSCE 462',done=1))
+        restored=Dashboard(Config(),self.path)
+        try:self.assertEqual(restored.snapshot()['tasks'][0]['title'],'Final draft')
+        finally:restored.close()
+
+    def test_invalid_edit_does_not_destroy_existing_task(self):
+        d=self.dashboard;d.command('/api/tasks',{'title':'Keep this'})
+        task_id=d.snapshot()['tasks'][0]['id']
+        for bad in ('',None,123,'x'*201):
+            with self.assertRaises(ValueError):d.command('/api/tasks',{'action':'edit','id':task_id,'title':bad})
+        self.assertEqual(d.snapshot()['tasks'][0]['title'],'Keep this')
+
+    def test_display_request_is_queued_and_does_not_initialize_sdl_in_http_handler(self):
+        d=self.dashboard
+        with patch('display.Display') as factory:
+            state=d.command('/api/display',{'action':'open'})
+            self.assertTrue(state['display']['requested']);self.assertFalse(state['display']['enabled'])
+            factory.assert_not_called()
+            d.display_step();factory.assert_called_once()
+            self.assertTrue(d.snapshot()['display']['enabled'])
+            window=d.app.display
+            d.command('/api/display',{'action':'close'});d.display_step()
+            window.close.assert_called_once()
+            self.assertFalse(d.app.shutdown_event.is_set())
+            self.assertFalse(d.snapshot()['display']['enabled'])
+
+    def test_display_failure_is_reported_without_stopping_controller(self):
+        d=self.dashboard
+        with patch('display.Display',side_effect=RuntimeError('missing display')):
+            d.command('/api/display',{'action':'open'})
+            with self.assertLogs(level='ERROR'):d.display_step()
+        state=d.snapshot()
+        self.assertFalse(state['display']['requested'])
+        self.assertIn('could not open',state['display']['error'])
+        self.assertIsNone(state['error']);self.assertTrue(state['robot']['inhibited'])
+
+    def test_reflection_preferences_persist_and_reject_invalid_input(self):
+        d=self.dashboard
+        d.command('/api/display',{'action':'settings','mirror':True,'rotate_180':True})
+        restored=Dashboard(Config(),self.path)
+        try:
+            self.assertTrue(restored.snapshot()['display']['mirror'])
+            self.assertTrue(restored.snapshot()['display']['rotate_180'])
+        finally:restored.close()
+        with self.assertRaises(ValueError):d.command('/api/display',{'action':'settings','mirror':'yes'})
+
+
+try:
+    import pygame
+except ImportError:
+    pygame=None
+
+
+@unittest.skipIf(pygame is None,'Pygame optional')
+class DisplayAudioTests(unittest.TestCase):
+    def test_closing_led_keeps_audio_and_focus_timer_running(self):
+        with patch.dict(os.environ,{'SDL_VIDEODRIVER':'dummy','SDL_AUDIODRIVER':'dummy'}):
+            d=Dashboard(Config(),':memory:',sound=True)
+            try:
+                self.assertTrue(d.snapshot()['audio']['available'])
+                d.command('/api/timer',{'action':'start'})
+                deadline=d.app.companion.timer.deadline
+                d.command('/api/display',{'action':'open'});d.display_step()
+                self.assertTrue(d.snapshot()['display']['enabled'])
+                d.command('/api/display',{'action':'close'});d.display_step()
+                self.assertFalse(d.snapshot()['display']['enabled'])
+                self.assertTrue(pygame.mixer.get_init())
+                self.assertEqual(d.app.companion.timer.deadline,deadline)
+                self.assertEqual(d.snapshot()['state'],'focus')
+                d.app.audio.play('tap')
+            finally:d.close()

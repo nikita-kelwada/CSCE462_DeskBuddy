@@ -175,14 +175,14 @@ class Application:
                 self.companion.interact('tap', now)
             else:
                 self.companion.interact('tap', now)
-            self.notify('reaction', 'Tap received. I’m here with you.')
+            self.notify('reaction', 'Tap input received.')
         before = self.companion.state
         self.companion.update(detected, now)
         if before != self.companion.state:
-            messages = {State.GREETING: 'Hello! Ready when you are.',
-                        State.BREAK: 'Break time. Stretch your shoulders and rest your eyes.',
-                        State.CELEBRATION: 'Session complete. Nice work!',
-                        State.SLEEPING: 'Resting until you return.'}
+            messages = {State.GREETING: 'Person detected.',
+                        State.BREAK: 'Focus complete. Break started.',
+                        State.CELEBRATION: 'Session complete.',
+                        State.SLEEPING: 'Companion sleeping.'}
             if self.companion.state in messages:
                 self.notify('companion', messages[self.companion.state])
             if self.companion.state in (State.GREETING, State.BREAK):
