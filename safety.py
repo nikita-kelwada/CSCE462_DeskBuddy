@@ -16,6 +16,7 @@ class SafetyMonitor:
         self.healthy_since = None
         self.last_check = None
         self.previous_edges = None
+        self.previous_ir = None
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name='safety', daemon=True)
 
@@ -31,6 +32,8 @@ class SafetyMonitor:
         with self.lock:
             try:
                 edges = self.source.read_cliffs()
+                obstacles = self.source.read_ir()
+                self.previous_ir = obstacles.copy()
                 if edges != self.previous_edges:
                     log.debug('Cliffs: %s', edges)
                     self.previous_edges = edges.copy()
@@ -38,10 +41,16 @@ class SafetyMonitor:
                 person = self.camera.snapshot()
                 if now is None:
                     now = time.monotonic()
-                if not edges or any(type(value) is not bool for value in edges.values()):
+                if (not edges or (self.config.cliff_pins and set(edges) != set(self.config.cliff_pins))
+                        or any(type(value) is not bool for value in edges.values())):
                     fault = 'Cliff sensor invalid'
                 elif any(edges.values()):
                     fault = 'Desk edge detected; reposition manually'
+                elif (set(obstacles) != set(self.config.ir_pins) and bool(self.config.ir_pins)
+                      or any(type(value) is not bool for value in obstacles.values())):
+                    fault = 'IR obstacle sensor invalid'
+                elif any(obstacles.values()):
+                    fault = 'IR obstacle detected; inspect and reset'
                 elif (not reading.valid or reading.distance_m is None
                       or not math.isfinite(reading.distance_m)
                       or not self.config.min_range_m <= reading.distance_m <= self.config.max_range_m

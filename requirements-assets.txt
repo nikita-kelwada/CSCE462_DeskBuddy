@@ -1,0 +1,3 @@
+# Optional development-only conversion of APNG/GIF/WebP into a Pygame sprite atlas.
+# Not needed to run the prepared cat on the Raspberry Pi.
+Pillow>=10,<13

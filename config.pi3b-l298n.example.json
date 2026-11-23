@@ -1,0 +1,29 @@
+{
+  "motor_backend": "l298n_shared_enable",
+  "left_pins": [5, 6],
+  "right_pins": [13, 19],
+  "motor_enable_pin": 25,
+  "invert_left": false,
+  "invert_right": false,
+  "cliff_pins": {
+    "front_pair": 26,
+    "rear_pair": 21
+  },
+  "cliff_shared_lines": true,
+  "cliff_shared_verified": false,
+  "cliff_pull_up": true,
+  "cliff_active_state": true,
+  "ir_pins": {},
+  "footprint_verified": false,
+  "rear_verified": false,
+  "tof_backend": "hcsr04",
+  "ultrasonic_trigger_pin": 16,
+  "ultrasonic_echo_pin": 20,
+  "ultrasonic_echo_protected": false,
+  "sensor_hz": 10,
+  "camera_backend": "picamera2",
+  "tap_pin": null,
+  "fullscreen": false,
+  "audio_volume": 0.35,
+  "autonomy_enabled": false
+}

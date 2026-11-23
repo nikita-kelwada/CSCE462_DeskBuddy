@@ -1,0 +1,624 @@
+"""Local productivity dashboard and robot API. No third-party web dependencies."""
+import argparse
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import math
+import ipaddress
+from http.cookies import SimpleCookie, CookieError
+from pathlib import Path
+import secrets
+import signal
+import sqlite3
+import threading
+import time
+from urllib.parse import urlsplit
+
+from behaviors import State
+from config import load_config
+from main import Application
+
+ROOT = Path(__file__).resolve().parent
+
+
+class Dashboard:
+    def __init__(self, config, database, hardware=False, sound=False, display=False, live_camera=False):
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+        self.error = None
+        self.token = secrets.token_urlsafe(32)
+        self.drive_epoch = secrets.token_urlsafe(16)
+        self.drive_owner = None
+        self.last_checkpoint = 0.0
+        self.last_inhibited = True
+        self.db = sqlite3.connect(str(database), check_same_thread=False)
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY, title TEXT NOT NULL, project TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY, finished_at TEXT NOT NULL,
+                seconds REAL NOT NULL, task_title TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS runtime (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+        ''')
+        for key, value in self.db.execute('SELECT key, value FROM settings'):
+            if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
+                setattr(config, key, value)
+        try:
+            config.validate(hardware)
+            self.app = Application(config, hardware=hardware, headless=not display, mute=not sound,
+                                   sound_in_headless=sound, live_camera=live_camera)
+        except BaseException:
+            self.db.close()
+            raise
+        self.app.follow = False
+        self.active_task = None
+        self.session_task = ''
+        self.session_seconds = config.focus_seconds
+        self.drive_sequences = {}
+        for key, value in self.db.execute('SELECT key, value FROM settings'):
+            if key == 'attention_enabled':
+                self.app.attention.enabled = bool(value)
+            elif key == 'water_enabled':
+                self.app.water_enabled = bool(value)
+        self.thread = threading.Thread(target=self._run, name='dashboard-control', daemon=True)
+        self._restore_session()
+
+    def _restore_session(self):
+        row = self.db.execute('SELECT payload FROM runtime WHERE id=1').fetchone()
+        if row is None:
+            return
+        try:
+            saved = json.loads(row[0])
+            phase = saved['state']
+            remaining, total, planned = saved['remaining'], saved['total'], saved['planned']
+            if phase not in ('focus', 'break') or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in (remaining, total, planned)) or not 0 <= remaining <= total <= 7200 or not 0 < planned <= 7200:
+                raise ValueError('Invalid saved session')
+            now = time.monotonic()
+            self.app.companion.transition(State(phase), now)
+            self.app.companion.timer.start(remaining, now)
+            self.app.companion.timer.total_seconds = total
+            self.app.companion.timer.pause(now)
+            self.session_seconds = planned
+            self.session_task = str(saved.get('title', 'Open focus'))[:200]
+            task_id = saved.get('active_task')
+            if isinstance(task_id, int) and self.db.execute('SELECT id FROM tasks WHERE id=?', (task_id,)).fetchone():
+                self.active_task = task_id
+            self.app.notify('focus', 'Previous timer recovered paused. Resume when you’re ready; no downtime was counted.')
+        except (ValueError, KeyError, TypeError):
+            logging.warning('Discarding an invalid saved timer')
+            self.db.execute('DELETE FROM runtime')
+            self.db.commit()
+
+    def _checkpoint(self, now):
+        c = self.app.companion
+        if c.state in (State.FOCUS, State.BREAK):
+            payload = {'state': c.state.value, 'remaining': c.timer.remaining(now),
+                       'total': c.timer.total_seconds, 'planned': self.session_seconds,
+                       'title': self.session_task, 'active_task': self.active_task}
+            self.db.execute('INSERT OR REPLACE INTO runtime VALUES(1,?)', (json.dumps(payload),))
+        else:
+            self.db.execute('DELETE FROM runtime')
+        self.last_checkpoint = now
+
+    def revoke_drive(self):
+        self.drive_epoch = secrets.token_urlsafe(16)
+        self.drive_owner = None
+        self.app.drive('stop', time.monotonic())
+
+    def start(self):
+        self.app.start()
+        self.thread.start()
+
+    def display_step(self):
+        """SDL window/event handling stays on the main thread (including macOS)."""
+        if not self.app.display:
+            return
+        for action in self.app.display.events():
+            try:
+                if action in ('quit', 'q'):
+                    self.app.safety.trip('Display closed')
+                    self.app.shutdown_event.set()
+                elif action in ('space', 'x', 't', 'a'):
+                    self.command('/api/robot', {'action': {'space':'stop', 'x':'reset', 't':'tap', 'a':'follow'}[action]})
+                elif action == 'f':
+                    c = self.app.companion
+                    command = ('resume' if c.timer.paused_remaining is not None else 'pause') if c.state in (State.FOCUS, State.BREAK) else 'start'
+                    self.command('/api/timer', {'action': command})
+                elif action in ('m', 'r'):
+                    with self.lock:
+                        self.app.handle(action, time.monotonic())
+            except ValueError as exc:
+                with self.lock:
+                    self.app.notify('companion', str(exc))
+        with self.lock:
+            self.app.display.render(self.app.companion, time.monotonic(), self.app.safety.reason)
+
+    def _run(self):
+        try:
+            while not self.stop.is_set():
+                with self.lock:
+                    now = time.monotonic()
+                    before = self.app.companion.sessions
+                    phase = self.app.companion.state
+                    self.app.tick(now, render_display=False)
+                    if not self.last_inhibited and self.app.motors.inhibited:
+                        self.revoke_drive()
+                    self.last_inhibited = self.app.motors.inhibited
+                    if phase != State.FOCUS and self.app.companion.state == State.FOCUS:
+                        self.session_seconds = self.app.config.focus_seconds
+                        row = self.db.execute('SELECT title FROM tasks WHERE id=?', (self.active_task,)).fetchone()
+                        self.session_task = row[0] if row else 'Open focus'
+                    if self.app.companion.sessions > before:
+                        self.db.execute('INSERT INTO sessions(finished_at, seconds, task_title) VALUES(?,?,?)',
+                                        (datetime.now(timezone.utc).isoformat(), self.session_seconds, self.session_task))
+                    if now - self.last_checkpoint >= 1 or phase != self.app.companion.state:
+                        self._checkpoint(now)
+                    self.db.commit()
+                self.stop.wait(1 / self.app.config.control_hz)
+        except BaseException:
+            logging.exception('Dashboard controller failed')
+            self.error = 'Controller stopped. Restart the app after inspecting the logs.'
+            self.app.safety.trip(self.error)
+            self.stop.set()
+
+    def snapshot(self):
+        with self.lock:
+            a = self.app
+            now = time.monotonic()
+            person, ranges = a.camera.snapshot(), a.ranges.snapshot()
+            tasks = [dict(zip(('id', 'title', 'project', 'done'), row))
+                     for row in self.db.execute('SELECT id,title,project,done FROM tasks ORDER BY done,id DESC')]
+            sessions = [dict(zip(('id', 'finished_at', 'seconds', 'task_title'), row))
+                        for row in self.db.execute('SELECT id,finished_at,seconds,task_title FROM sessions ORDER BY id DESC LIMIT 100')]
+            today = datetime.now().astimezone().date()
+            # Aggregate all records, even when the history list is bounded.
+            all_sessions = self.db.execute('SELECT finished_at,seconds FROM sessions').fetchall()
+            today_seconds = sum(s for stamp, s in all_sessions
+                                if datetime.fromisoformat(stamp).astimezone().date() == today)
+            today_count = sum(datetime.fromisoformat(stamp).astimezone().date() == today for stamp, _ in all_sessions)
+            return {'token': self.token, 'mode': 'hardware' if a.hardware else 'simulation',
+                    'camera_mode': 'live' if a.live_camera else 'simulation',
+                    'audio': {'available': a.audio.pygame is not None, 'volume': a.audio.volume},
+                    'drive_epoch': self.drive_epoch,
+                    'error': self.error, 'state': a.companion.state.value,
+                    'remaining': a.companion.timer.remaining(now),
+                    'timer_seconds': a.companion.timer.total_seconds,
+                    'paused': a.companion.timer.paused_remaining is not None,
+                    'focus_seconds': a.config.focus_seconds, 'break_seconds': a.config.break_seconds,
+                    'active_task': self.active_task, 'tasks': tasks, 'sessions': sessions,
+                    'attention': a.attention.snapshot(now), 'events': list(a.events),
+                    'autonomy': a.facing.snapshot(now),
+                    'water_enabled': a.water_enabled,
+                    'today': {'sessions': today_count, 'seconds': today_seconds,
+                              'completed_tasks': sum(bool(t['done']) for t in tasks)},
+                    'robot': {'follow': a.follow, 'inhibited': a.motors.inhibited,
+                              'reason': a.safety.reason, 'left': a.motors.output.left,
+                              'right': a.motors.output.right, 'distance': ranges.distance_m if isinstance(ranges.distance_m, (int, float)) and math.isfinite(ranges.distance_m) else None,
+                              'range_valid': ranges.valid, 'person': person.detected,
+                              'face_visible': person.face_visible,
+                              'drive_limit': a.config.forward_speed,
+                              'manual_active': now < a.manual_until,
+                              'reverse_allowed': not a.hardware or a.config.rear_verified,
+                              'camera_valid': person.valid and now - person.timestamp <= a.config.camera_timeout,
+                              'x': person.x if math.isfinite(person.x) else 0, 'edges': a.safety.previous_edges or {},
+                              'ir': a.safety.previous_ir if a.safety.previous_ir is not None else {}}}
+
+    def command(self, path, data):
+        with self.lock:
+            a, now = self.app, time.monotonic()
+            if self.error and path != '/api/robot':
+                raise ValueError(self.error)
+            if path == '/api/drive':
+                client, sequence = data.get('client'), data.get('sequence')
+                if (not isinstance(client, str) or not 1 <= len(client) <= 80 or
+                        type(sequence) is not int or sequence < 0):
+                    raise ValueError('Drive commands require a client identifier and sequence number.')
+                if sequence <= self.drive_sequences.get(client, -1):
+                    return self.snapshot()  # delayed packets cannot restart a released command
+                if client not in self.drive_sequences and len(self.drive_sequences) >= 128:
+                    raise ValueError('Too many drive clients. Restart the server.')
+                direction = data.get('direction')
+                if direction != 'stop' and data.get('epoch') != self.drive_epoch:
+                    raise ValueError('Drive authorization changed. Release the control and try again.')
+                if (direction != 'stop' and self.drive_owner not in (None, client)
+                        and now < a.manual_until):
+                    raise ValueError('Another controller is driving. Wait for it to release.')
+                self.drive_sequences[client] = sequence
+                a.drive(direction, now, data.get('speed'))
+                self.drive_owner = None if direction == 'stop' else client
+            elif path == '/api/audio':
+                action = data.get('action')
+                if action == 'volume':
+                    a.audio.set_volume(data.get('volume'))
+                    a.config.audio_volume = a.audio.volume
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                                    ('audio_volume', a.audio.volume))
+                elif action == 'test':
+                    if a.audio.pygame is None:
+                        raise ValueError('Robot audio unavailable. Start with --sound and check the Pi audio output.')
+                    a.audio.play('tap')
+                else:
+                    raise ValueError('Unknown audio action.')
+            elif path == '/api/autonomy':
+                action = data.get('action')
+                self.revoke_drive()
+                if action == 'toggle':
+                    a.facing.enabled = not a.facing.enabled
+                    a.facing.cancel('Waiting for arrival, check-in or break' if a.facing.enabled else 'Autonomous facing is off')
+                elif action == 'face':
+                    if a.motors.inhibited:
+                        raise ValueError('Inspect the surface and reset the safety latch first.')
+                    if not a.facing.request('operator', now, explicit=True):
+                        raise ValueError('Wait for the facing cooldown before trying again.')
+                elif action == 'park':
+                    a.facing.enabled = False
+                    a.facing.cancel('Parked by operator')
+                else:
+                    raise ValueError('Unknown autonomy action.')
+                a.notify('companion', a.facing.reason)
+            elif path == '/api/coach':
+                action = data.get('action')
+                if action == 'toggle':
+                    a.attention.enabled = not a.attention.enabled
+                    if not a.attention.enabled:
+                        a.facing.cancel('Attention check-ins disabled')
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                                    ('attention_enabled', int(a.attention.enabled)))
+                    self.db.commit()
+                elif action == 'snooze':
+                    a.attention.snooze_until = now + 300
+                    a.facing.cancel('Check-ins snoozed')
+                    a.notify('attention', 'Check-ins snoozed for five minutes.')
+                elif action == 'water':
+                    a.water_enabled = not a.water_enabled
+                    a.water_elapsed = 0.0
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('water_enabled', int(a.water_enabled)))
+                    self.db.commit()
+                else:
+                    raise ValueError('Unknown coaching action.')
+            elif path == '/api/tasks':
+                action = data.get('action', 'add')
+                if action == 'add':
+                    title = str(data.get('title', '')).strip()
+                    project = str(data.get('project', 'Personal')).strip() or 'Personal'
+                    if not title or len(title) > 200 or len(project) > 60:
+                        raise ValueError('Use a task title of 1–200 characters and a project of up to 60.')
+                    self.db.execute('INSERT INTO tasks(title,project) VALUES(?,?)', (title, project))
+                else:
+                    task_id = data.get('id')
+                    row = self.db.execute('SELECT title,done FROM tasks WHERE id=?', (task_id,)).fetchone()
+                    if row is None:
+                        raise ValueError('Task does not exist.')
+                    if action == 'toggle':
+                        self.db.execute('UPDATE tasks SET done=1-done WHERE id=?', (task_id,))
+                        character = getattr(a.display, 'character', None)
+                        if not row[1] and hasattr(character, 'completion'):
+                            character.completion('task')
+                    elif action == 'delete':
+                        self.db.execute('DELETE FROM tasks WHERE id=?', (task_id,))
+                        if self.active_task == task_id:
+                            self.active_task = None
+                    elif action == 'select':
+                        self.active_task = task_id
+                    else:
+                        raise ValueError('Unknown task action.')
+                self.db.commit()
+            elif path == '/api/settings':
+                values = {}
+                for key in ('focus_seconds', 'break_seconds'):
+                    value = data.get(key)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 7200:
+                        raise ValueError('Durations must be between 1 and 7200 seconds.')
+                    values[key] = value
+                for key, value in values.items():
+                    setattr(a.config, key, value)
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, value))
+                self.db.commit()
+            elif path == '/api/timer':
+                action = data.get('action')
+                if action == 'start':
+                    if a.companion.state in (State.FOCUS, State.BREAK):
+                        raise ValueError('Reset the current timer before starting a new focus session.')
+                    row = self.db.execute('SELECT title FROM tasks WHERE id=?', (self.active_task,)).fetchone()
+                    self.session_task = row[0] if row else 'Open focus'
+                    self.session_seconds = a.config.focus_seconds
+                    self.revoke_drive()
+                    a.companion.transition(State.FOCUS, now)
+                    a.notify('focus', 'Focus started. I’ll watch the timer and check in gently.')
+                elif action == 'pause':
+                    if a.companion.state not in (State.FOCUS, State.BREAK):
+                        raise ValueError('Start a timer first.')
+                    a.companion.timer.pause(now)
+                    self.revoke_drive()
+                elif action == 'resume':
+                    a.companion.timer.resume(now)
+                elif action == 'reset':
+                    self.revoke_drive()
+                    a.companion.transition(State.IDLE, now)
+                elif action == 'break':
+                    if a.companion.state == State.FOCUS:
+                        raise ValueError('Reset the focus session before starting a break.')
+                    a.companion.transition(State.BREAK, now)
+                    self.revoke_drive()
+                    a.facing.request('break', now)
+                    a.notify('companion', 'Break time. Stretch, breathe, and rest your eyes.')
+                else:
+                    raise ValueError('Unknown timer action.')
+            elif path == '/api/robot':
+                action = data.get('action')
+                allowed = {'stop': 'space', 'reset': 'x', 'follow': 'a', 'tap': 't',
+                           'sleep': '1', 'wake': '2'}
+                simulated = {'up': 'up', 'down': 'down', 'left': 'left', 'right': 'right',
+                             'edge': 'e', 'camera_fault': 'v', 'sensor_fault': 'i', 'person': 'p',
+                             'target_left': 'j', 'target_center': 'k', 'target_right': 'l',
+                             'near': '7', 'ideal': '8', 'far': '9'}
+                if action == 'physical_tap':
+                    if a.hardware:
+                        raise ValueError('Simulated tap input is unavailable in hardware mode.')
+                    a.sensors.set(tap=True)
+                    return self.snapshot()
+                if action in ('face', 'obstacle'):
+                    if a.hardware:
+                        raise ValueError('Sensor injection is simulation only.')
+                    if action == 'face':
+                        if a.live_camera:
+                            raise ValueError('Mock face injection is unavailable with a live camera.')
+                        a.camera.set(face_visible=not a.camera.snapshot().face_visible)
+                    else:
+                        a.sensors.set(obstacle=not a.sensors.read_ir()['front_left'])
+                    return self.snapshot()
+                if action in simulated and a.hardware:
+                    raise ValueError('Manual wheel pulses and sensor injection are simulation only.')
+                if a.live_camera and action in ('person', 'camera_fault', 'target_left', 'target_center', 'target_right'):
+                    raise ValueError('Mock camera controls are unavailable with a live camera.')
+                key = allowed.get(action) or simulated.get(action)
+                if key is None:
+                    raise ValueError('Unknown robot action.')
+                if action == 'reset':
+                    self.revoke_drive()
+                    if not a.safety.reset():
+                        raise ValueError('Reset blocked: inspect sensors and wait for healthy readings to settle.')
+                elif action in ('sleep', 'wake'):
+                    if a.companion.state in (State.FOCUS, State.BREAK):
+                        raise ValueError('End the current timer before changing companion modes.')
+                    self.revoke_drive()
+                    a.handle(key, now)
+                    a.notify('companion', 'Rest mode enabled.' if action == 'sleep' else 'Hello! I’m ready to help.')
+                else:
+                    previous_follow = a.follow
+                    if action in ('stop', 'follow'):
+                        self.revoke_drive()
+                    if action == 'follow':
+                        a.follow = not previous_follow
+                    else:
+                        a.handle(key, now)
+                    if action == 'tap':
+                        a.notify('reaction', 'Hello! A little encouragement from your companion.')
+            else:
+                raise ValueError('Unknown API endpoint.')
+            if path != '/api/drive':
+                self._checkpoint(now)
+                self.db.commit()
+            return self.snapshot()
+
+    def close(self):
+        self.stop.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=3)
+        try:
+            with self.lock:
+                self._checkpoint(time.monotonic())
+                self.db.commit()
+        finally:
+            self.app.close()
+            self.db.close()
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler):
+        super().__init__(address, handler)
+        self.allowed_hosts = {f'localhost:{self.server_port}', f'127.0.0.1:{self.server_port}',
+                              f'{address[0]}:{self.server_port}'}
+        self.lan_enabled = not ipaddress.ip_address(address[0]).is_loopback
+        self.pair_code = f'{secrets.randbelow(1000000):06d}'
+        self.pair_lock = threading.Lock()
+        self.pair_attempts = {}
+        self.phone_sessions = {}
+
+    def pair(self, address, code):
+        with self.pair_lock:
+            now = time.monotonic()
+            self.pair_attempts = {ip: times for ip, times in self.pair_attempts.items()
+                                  if times and now - times[-1] < 60}
+            attempts = [t for t in self.pair_attempts.get(address, []) if now - t < 60]
+            if len(attempts) >= 5 or len(self.pair_attempts) >= 128:
+                return 429, None
+            attempts.append(now)
+            self.pair_attempts[address] = attempts
+            if not isinstance(code, str) or not secrets.compare_digest(code.encode(), self.pair_code.encode()):
+                return 403, None
+            self.phone_sessions = {key: until for key, until in self.phone_sessions.items() if until > now}
+            if len(self.phone_sessions) >= 16:
+                return 429, None
+            session = secrets.token_urlsafe(32)
+            self.phone_sessions[session] = now + 12 * 60 * 60
+            return 200, session
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        logging.debug(fmt, *args)
+
+    def send(self, status, body, content_type='application/json', *, cookie=None):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def trusted_host(self):
+        return self.headers.get('Host') in self.server.allowed_hosts
+
+    def authorized(self):
+        local_hosts = (f'localhost:{self.server.server_port}', f'127.0.0.1:{self.server.server_port}')
+        if ipaddress.ip_address(self.client_address[0]).is_loopback and self.headers.get('Host') in local_hosts:
+            return True
+        try:
+            cookies = SimpleCookie(self.headers.get('Cookie', ''))
+            session = cookies['companion_phone'].value
+        except (KeyError, ValueError, CookieError):
+            return False
+        with self.server.pair_lock:
+            return self.server.phone_sessions.get(session, 0) > time.monotonic()
+
+    def do_GET(self):
+        if not self.trusted_host():
+            return self.send(403, {'error': 'Use the robot address printed by the server.'})
+        path = urlsplit(self.path).path
+        if path.startswith('/api/') and not self.authorized():
+            return self.send(401, {'error': 'Pair this phone using the code printed in the robot terminal.'})
+        if path == '/api/state':
+            return self.send(200, self.server.dashboard.snapshot())
+        if path == '/api/camera.jpg':
+            return self.send(404, {'error': 'Camera images are not exposed by the web app.'})
+        files = {'/': ('index.html', 'text/html; charset=utf-8'),
+                 '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+                 '/style.css': ('style.css', 'text/css; charset=utf-8')}
+        files['/robot'] = ('index.html', 'text/html; charset=utf-8')
+        if path in files:
+            filename, mime = files[path]
+            return self.send(200, (ROOT / 'web' / filename).read_bytes(), mime)
+        return self.send(404, {'error': 'Not found'})
+
+    def do_POST(self):
+        if not self.trusted_host():
+            return self.send(403, {'error': 'Invalid host.'})
+        origin = self.headers.get('Origin')
+        if origin and origin != f"http://{self.headers.get('Host')}":
+            return self.send(403, {'error': 'Invalid origin.'})
+        path = urlsplit(self.path).path
+        pairing = path == '/api/pair'
+        if not pairing:
+            if not self.authorized():
+                return self.send(401, {'error': 'Pair this phone before using robot controls.'})
+            if not secrets.compare_digest(self.headers.get('X-Control-Token', ''), self.server.dashboard.token):
+                return self.send(403, {'error': 'Reload the dashboard before sending commands.'})
+        try:
+            size = int(self.headers.get('Content-Length', 0))
+            if not 0 < size <= 8192:
+                raise ValueError('Invalid request size.')
+            if self.headers.get_content_type() != 'application/json':
+                raise ValueError('JSON body required.')
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError('JSON object required.')
+            if pairing:
+                if not self.server.lan_enabled:
+                    return self.send(400, {'error': 'Phone access is not enabled on this server.'})
+                status, session = self.server.pair(self.client_address[0], data.get('code'))
+                if status != 200:
+                    return self.send(status, {'error': 'Too many attempts. Wait a minute.' if status == 429 else 'That code does not match. Check the robot terminal.'})
+                return self.send(200, {'paired': True}, cookie=f'companion_phone={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200')
+            result = self.server.dashboard.command(path, data)
+            self.send(200, result)
+        except (ValueError, TypeError, sqlite3.InterfaceError, sqlite3.ProgrammingError) as exc:
+            self.send(400, {'error': str(exc)})
+        except Exception:
+            logging.exception('API command failed')
+            self.server.dashboard.app.safety.trip('API failure; inspect logs')
+            self.send(500, {'error': 'Command failed. Robot stopped; inspect server logs.'})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('--host', default='127.0.0.1', help='Bind to a specific private Wi-Fi IPv4 address to enable phone pairing')
+    parser.add_argument('--config')
+    parser.add_argument('--hardware', action='store_true')
+    parser.add_argument('--sound', action='store_true', help='Play robot notification tones via Pygame')
+    parser.add_argument('--display', action='store_true', help='Run the HDMI/Pygame companion with this same controller')
+    parser.add_argument('--fullscreen', action='store_true')
+    parser.add_argument('--live-camera', action='store_true', help='Use real vision with simulated motors/sensors')
+    parser.add_argument('--autonomy', action='store_true', help='Enable bounded facing; no autonomous translation')
+    parser.add_argument('--demo', action='store_true', help='Simulation with 20-second focus and 5-second breaks; temporary data')
+    parser.add_argument('--duration', type=float, help='Optional bounded run in seconds')
+    parser.add_argument('--database')
+    args = parser.parse_args()
+    try:
+        address = ipaddress.IPv4Address(args.host)
+        if address.is_unspecified or address.is_multicast or address.is_reserved or not address.is_private:
+            raise ValueError()
+    except ValueError:
+        parser.error('--host must be localhost (127.0.0.1) or a specific private Wi-Fi IPv4 address')
+    if args.demo and (args.hardware or args.live_camera):
+        parser.error('--demo requires entirely simulated hardware and camera')
+    if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
+        parser.error('--duration must be positive and finite')
+    database = args.database or (':memory:' if args.demo else str(ROOT / 'data' / 'productivity.sqlite3'))
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    Path(database).parent.mkdir(parents=True, exist_ok=True)
+    dashboard = None
+    server = None
+    server_thread = None
+    deadline_timer = None
+    try:
+        config = load_config(args.config)
+        config.fullscreen = config.fullscreen or args.fullscreen
+        config.autonomy_enabled = config.autonomy_enabled or args.autonomy or args.demo
+        if args.demo:
+            config.focus_seconds, config.break_seconds = 20, 5
+            config.attention_grace_seconds, config.attention_nudge_seconds = 3, 8
+            config.auto_turn_cooldown = 3
+        dashboard = Dashboard(config, database, args.hardware, args.sound, args.display, args.live_camera)
+        server = Server((args.host, args.port), Handler)
+        server.dashboard = dashboard
+        def shutdown(*_):
+            dashboard.app.shutdown_event.set()
+            dashboard.app.safety.trip('Server shutting down')
+        signal.signal(signal.SIGINT, shutdown)
+        signal.signal(signal.SIGTERM, shutdown)
+        dashboard.start()
+        if args.duration is not None:
+            deadline_timer = threading.Timer(args.duration, shutdown)
+            deadline_timer.daemon = True
+            deadline_timer.start()
+        host = 'localhost' if address.is_loopback else args.host
+        print(f'Desk Companion: http://{host}:{server.server_port} ({"hardware" if args.hardware else "simulation"})', flush=True)
+        if server.lan_enabled:
+            print(f'Phone pairing code: {server.pair_code} (same trusted Wi-Fi; expires when server stops)', flush=True)
+        server_thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval':0.2}, daemon=True)
+        server_thread.start()
+        while not dashboard.app.shutdown_event.is_set() and not dashboard.stop.is_set():
+            if args.display:
+                dashboard.display_step()
+            dashboard.app.shutdown_event.wait(1 / config.fps if args.display else .1)
+        return 1 if dashboard.error else 0
+    finally:
+        if deadline_timer:
+            deadline_timer.cancel()
+        if server_thread and server_thread.is_alive():
+            server.shutdown()
+            server_thread.join(timeout=3)
+        if server:
+            server.server_close()
+        if dashboard:
+            dashboard.close()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

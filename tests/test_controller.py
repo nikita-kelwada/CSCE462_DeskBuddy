@@ -122,6 +122,21 @@ class SafetyTests(unittest.TestCase):
         self.motor.forward(0.2, 10.2)
         self.assertGreater(self.driver.output.left, 0)
 
+    def test_either_shared_line_stops_and_latches_motion(self):
+        self.c.cliff_pins = {'front_pair':26, 'rear_pair':21}
+        self.source.edges = {'front_pair':False, 'rear_pair':False}
+        for group in self.source.edges:
+            with self.subTest(group=group):
+                self.safety.last_check = self.safety.healthy_since = None
+                self.motor.emergency_stop()
+                self.arm()
+                self.source.edges[group] = True
+                self.assertFalse(self.safety.check(10.21))
+                self.assertEqual(self.driver.output, STOP)
+                self.source.edges[group] = False
+                self.assertTrue(self.safety.check(10.22))
+                self.assertTrue(self.motor.inhibited, 'clearing a group must not automatically resume')
+
     def test_edge_stops_and_latches_all_directions(self):
         self.arm()
         self.source.set(edge=True)
@@ -219,6 +234,30 @@ class BehaviorTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_scripted_demo_moves_then_edge_stops_outputs(self):
+        app = Application(Config(), headless=True)
+        trace = []
+        original_tick = app.tick
+
+        def record_tick(now):
+            original_tick(now)
+            trace.append((app.motors.output, app.safety.reason))
+
+        try:
+            with patch.object(app, 'tick', side_effect=record_tick):
+                app.run(duration=2.95, demo=True)
+            outputs = [motion for motion, _ in trace]
+            self.assertTrue(any(m.left > 0 and m.right > 0 for m in outputs), 'demo must approach')
+            self.assertTrue(any(m.left < 0 < m.right for m in outputs), 'demo must face left')
+            self.assertTrue(any(m.left < 0 and m.right < 0 for m in outputs), 'mock rear coverage permits reverse')
+            edge_outputs = [motion for motion, reason in trace if 'Desk edge' in reason]
+            self.assertTrue(edge_outputs, 'demo must exercise the edge fault')
+            self.assertTrue(all(m == STOP for m in edge_outputs))
+            self.assertTrue(app.motors.inhibited)
+        finally:
+            app.close()
+        self.assertEqual(app.motors.driver.output, STOP)
+
     def test_safety_runs_while_controller_is_stalled(self):
         app = Application(Config(safe_settle=0.03), headless=True)
         try:
@@ -249,7 +288,10 @@ class IntegrationTests(unittest.TestCase):
                 time.sleep(0.005)
             self.assertTrue(app.motors.inhibited)
             self.assertEqual(app.motors.output, STOP)
-            self.assertEqual(app.safety.reason, 'Control command timeout')
+            # Wait for the monitor's complete check: watchdog inhibits outputs
+            # before check() records the corresponding fault reason.
+            with app.safety.lock:
+                self.assertEqual(app.safety.reason, 'Control command timeout')
         finally:
             app.close()
 

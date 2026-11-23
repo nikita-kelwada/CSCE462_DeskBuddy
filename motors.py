@@ -31,12 +31,16 @@ class MockMotorDriver:
 
 
 class GPIOZeroDriver:
-    """For a confirmed two-input H-bridge. EN/STBY wiring must be resolved externally."""
+    """Two-input PWM bridge, optionally with one shared L298N ENA/ENB gate."""
     def __init__(self, config):
         from gpiozero import Motor
         self.left = self.right = None
+        self.enable = None
         self.signs = (-1 if config.invert_left else 1, -1 if config.invert_right else 1)
         try:
+            if config.motor_backend == 'l298n_shared_enable':
+                from gpiozero import DigitalOutputDevice
+                self.enable = DigitalOutputDevice(config.motor_enable_pin, initial_value=False)
             self.left = Motor(*config.left_pins, pwm=True)
             self.right = Motor(*config.right_pins, pwm=True)
             self.write(STOP)
@@ -46,9 +50,17 @@ class GPIOZeroDriver:
 
     def write(self, motion):
         error = None
+        if self.enable is not None:
+            try:
+                # Disable both bridges while updating direction/PWM inputs.
+                self.enable.off()
+            except Exception as exc:
+                error = exc
         for motor, value, sign in zip((self.left, self.right), (motion.left, motion.right), self.signs):
             if motor is not None:
                 try:
+                    if self.enable is not None and error is not None:
+                        value = 0
                     value *= sign
                     if value == 0:
                         motor.stop()
@@ -60,9 +72,16 @@ class GPIOZeroDriver:
                     error = exc
         if error is not None:
             raise error
+        if self.enable is not None and motion != STOP:
+            self.enable.on()
 
     def close(self):
         error = None
+        if self.enable is not None:
+            try:
+                self.enable.off()
+            except Exception as exc:
+                error = exc
         for motor in (self.left, self.right):
             if motor is not None:
                 try:
@@ -72,6 +91,11 @@ class GPIOZeroDriver:
                         motor.close()
                 except Exception as exc:
                     error = exc
+        if self.enable is not None:
+            try:
+                self.enable.close()
+            except Exception as exc:
+                error = exc
         if error is not None:
             raise error
 

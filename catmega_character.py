@@ -1,0 +1,70 @@
+"""Adapter for the existing HDMI display; the web UI never renders these frames."""
+from pathlib import Path
+
+from catmega_assets import load_catmega_assets
+from pet_animation import PetAnimationBehavior
+from display_overlays import DisplayNotifications, OverlayRenderer
+
+
+class CatMegaCharacter:
+    cat_only = True  # Suppress legacy labels; this adapter owns the allowed overlays.
+
+    def __init__(self, config, root):
+        self.assets = load_catmega_assets(Path(root))
+        self.behavior = PetAnimationBehavior(self.assets.animations,
+                                            inactivity_seconds=config.sleep_seconds)
+        self.previous_time = None
+        self.previous_sessions = None
+        self.previous_state = None
+        self.notifications = DisplayNotifications()
+        self.overlay_renderer = OverlayRenderer()
+        self.task_xp, self.habit_xp = config.task_xp, config.habit_xp
+
+    def earned_xp(self, amount, *, now=None):
+        self.notifications.earned_xp(amount,now=now)
+
+    def level_up(self, level, *, now=None):
+        self.notifications.level_up(level,now=now)
+
+    def completion(self, kind='task', *, xp=None, new_level=None, now=None):
+        """Task/habit rewards show text only; focus completion keeps its celebration.
+
+        Actual reward/level calculations belong to the dashboard, not the renderer.
+        xp can override the configured demonstration task/habit reward amounts.
+        """
+        if kind not in ('task','habit','focus'):
+            raise ValueError('Completion kind must be task, habit or focus')
+        if kind in ('task','habit'):
+            amount = (self.task_xp if kind == 'task' else self.habit_xp) if xp is None else xp
+            self.earned_xp(amount,now=now)
+        else:
+            self.behavior.set_sleeping(None)
+            self.behavior.completion(kind)
+            if xp is not None:
+                self.earned_xp(xp,now=now)
+        if new_level is not None:
+            self.level_up(new_level,now=now)
+
+    def draw(self, pygame, surface, companion, now):
+        dt = 0 if self.previous_time is None else max(0, now-self.previous_time)
+        self.previous_time = now
+        state = companion.state.value
+        self.behavior.set_focus(state == 'focus')
+        if companion.person_present:
+            self.behavior.activity()
+        # Honour explicit app sleep/wake while keeping ordinary focus/idle natural.
+        if state != self.previous_state:
+            if state == 'sleeping':
+                self.behavior.set_sleeping(True)
+            elif self.previous_state == 'sleeping':
+                self.behavior.set_sleeping(None)
+                self.behavior.activity()
+        self.previous_state = state
+        if self.previous_sessions is not None and companion.sessions > self.previous_sessions:
+            self.completion('focus')
+        self.previous_sessions = companion.sessions
+        self.behavior.update(dt)
+        scale = max(1,min(surface.get_width()//64,(surface.get_height()-72)//64))
+        cat_rect = self.behavior.draw(surface, scale=scale)
+        self.overlay_renderer.draw(surface,self.notifications,now=now,cat_rect=cat_rect,
+                                   focus_active=state == 'focus',remaining=companion.timer.remaining(now))

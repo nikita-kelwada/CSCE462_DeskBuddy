@@ -1,7 +1,8 @@
 """Pygame renderer, adapted from the repository's original pepper_ghost.py artwork.
-Replace PlaceholderCharacter.draw with a sprite renderer to change the art.
+Loads a prepared sprite pack when present, with the original procedural fallback.
 """
 import math
+from pathlib import Path
 from behaviors import State
 
 BLACK = (0, 0, 0)
@@ -71,7 +72,20 @@ class Display:
         pygame.display.set_caption("Holographic Desk Companion — simulation controls in README")
         self.canvas = pygame.Surface((config.width, config.height))
         self.font = pygame.font.Font(None, 22)
-        self.character = character or PlaceholderCharacter()
+        if character is not None:
+            self.character = character
+        else:
+            pack = Path(config.character_pack)
+            if not pack.is_absolute():
+                pack = Path(__file__).parent / pack
+            if pack.name == 'CatMegaFree' or (pack / 'MochiFree' / 'Idle.png').is_file():
+                from catmega_character import CatMegaCharacter
+                self.character = CatMegaCharacter(config, pack)
+            elif (pack / 'animation.json').is_file():
+                from sprite_character import SpriteCharacter
+                self.character = SpriteCharacter(pygame, pack)
+            else:
+                self.character = PlaceholderCharacter()
         self.mirror, self.rotate = config.mirror, config.rotate_180
 
     def events(self):
@@ -92,12 +106,15 @@ class Display:
         self.canvas.fill(BLACK)
         self.character.draw(pygame, self.canvas, companion, now)
         label = companion.state.value
-        if companion.timer.deadline is not None:
+        if companion.timer.deadline is not None or companion.timer.paused_remaining is not None:
             remaining = int(math.ceil(companion.timer.remaining(now)))
             label += f'  {remaining // 60:02}:{remaining % 60:02}'
-        self.canvas.blit(self.font.render(label, True, CYAN), (18, 14))
-        if safety_reason:
-            self.canvas.blit(self.font.render('STOP: ' + safety_reason, True, PINK), (18, self.config.height - 28))
+            if companion.timer.paused_remaining is not None:
+                label += ' PAUSED'
+        if not getattr(self.character, 'cat_only', False):
+            self.canvas.blit(self.font.render(label, True, CYAN), (18, 14))
+            if safety_reason:
+                self.canvas.blit(self.font.render('STOP: ' + safety_reason, True, PINK), (18, self.config.height - 28))
         image = self.canvas
         if self.mirror:
             image = pygame.transform.flip(image, True, False)

@@ -1,7 +1,8 @@
 -r requirements.txt
 # Prefer Raspberry Pi OS apt packages for OpenCV / GPIO / Picamera2 (README).
 gpiozero>=2,<3
-opencv-python>=4.8,<5
+# L298N shared-enable and HC-SR04 use GPIO Zero; no ToF/I2C package required.
+opencv-python-headless==4.11.0.86
 # Only install model-specific packages AFTER confirming your sensor.
 # VL53L0X opt-in: adafruit-circuitpython-vl53l0x (also requires Blinka)
 # Picamera2: install python3-picamera2 via Raspberry Pi OS apt, not this file.

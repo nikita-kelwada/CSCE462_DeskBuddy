@@ -1,0 +1,2 @@
+# Camera-only development or hardware vision; no GPIO packages required.
+opencv-python-headless==4.11.0.86

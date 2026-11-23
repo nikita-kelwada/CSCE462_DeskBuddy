@@ -3,11 +3,18 @@
   "left_pins": [],
   "right_pins": [],
   "cliff_pins": {},
+  "ir_pins": {},
+  "ir_pull_up": true,
+  "ir_active_state": true,
   "footprint_verified": false,
   "rear_verified": false,
   "tof_backend": "unconfigured",
   "camera_backend": "usb",
   "tap_pin": null,
   "fullscreen": true,
-  "mirror": false
+  "mirror": false,
+  "autonomy_enabled": false,
+  "auto_turn_seconds": 0.6,
+  "auto_turn_speed": 0.12,
+  "auto_turn_cooldown": 15
 }

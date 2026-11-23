@@ -8,9 +8,10 @@ log = logging.getLogger(__name__)
 
 
 class Audio:
-    def __init__(self, enabled=True):
+    def __init__(self, enabled=True, volume=0.35):
         self.pygame = None
         self.sounds = {}
+        self.set_volume(volume)
         if not enabled:
             return
         try:
@@ -32,9 +33,18 @@ class Audio:
                         pcm.append(int(5000 * envelope * math.sin(math.tau * frequency * i / 22050)))
                 # SDL mixer signed 16-bit samples use native byte order.
                 self.sounds[name] = pygame.mixer.Sound(buffer=pcm.tobytes())
+            self.set_volume(self.volume)
         except Exception:
             log.warning('Audio unavailable; continuing silently', exc_info=True)
             self.pygame = None
+
+    def set_volume(self, volume):
+        if (isinstance(volume, bool) or not isinstance(volume, (int, float))
+                or not math.isfinite(volume) or not 0 <= volume <= 1):
+            raise ValueError('Volume must be a number from 0 to 1')
+        self.volume = float(volume)
+        for sound in self.sounds.values():
+            sound.set_volume(self.volume)
 
     def play(self, name):
         log.info('Sound: %s', name)

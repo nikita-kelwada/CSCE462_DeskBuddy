@@ -17,10 +17,13 @@ class SensorReading:
 
 
 class MockSensors:
-    def __init__(self):
+    def __init__(self, config=None):
         self.lock = threading.Lock()
         self.distance_m = 0.9
         self.edges = {'front_left': False, 'front_right': False, 'rear_left': False, 'rear_right': False}
+        if config is not None and config.cliff_pins:
+            self.edges = dict.fromkeys(config.cliff_pins, False)
+        self.obstacles = {'front_left': False, 'front_right': False}
         self.failed = False
         self.tap_pending = False
 
@@ -37,12 +40,19 @@ class MockSensors:
             result, self.tap_pending = self.tap_pending, False
             return result
 
-    def set(self, *, distance=None, edge=None, failed=None, tap=False):
+    def read_ir(self):
+        with self.lock:
+            return {k: None if self.failed else v for k, v in self.obstacles.items()}
+
+    def set(self, *, distance=None, edge=None, failed=None, tap=False, obstacle=None):
         with self.lock:
             if distance is not None:
                 self.distance_m = distance
             if edge is not None:
-                self.edges['front_left'] = edge
+                front = next((name for name in self.edges if name.startswith('front')), next(iter(self.edges)))
+                self.edges[front] = edge
+            if obstacle is not None:
+                self.obstacles['front_left'] = obstacle
             if failed is not None:
                 self.failed = failed
             if tap:
@@ -73,10 +83,94 @@ class VL53L0XRange:
         self.i2c.deinit()
 
 
+class HCSR04Range:
+    """One fresh, bounded echo per read; no cached median can hide a missing echo.
+
+    Uses GPIO Zero pin-edge timestamps, rather than busy-polling in Python.
+    Linux scheduling and the selected GPIO backend still affect accuracy.
+    """
+    def __init__(self, config):
+        from gpiozero import InputDevice, DigitalOutputDevice
+        self.config = config
+        self.trigger = self.echo = None
+        self.lock = threading.Lock()
+        self.complete = threading.Event()
+        self.listening = False
+        self.rise = self.width = None
+        self.last_trigger = -math.inf
+        try:
+            self.trigger = DigitalOutputDevice(config.ultrasonic_trigger_pin, initial_value=False)
+            self.echo = InputDevice(config.ultrasonic_echo_pin, pull_up=False)
+            self.echo.pin.edges = 'both'
+            self.echo.pin.bounce = None
+            self.echo.pin.when_changed = self._edge
+        except BaseException:
+            self.close()
+            raise
+
+    def _edge(self, ticks, high):
+        with self.lock:
+            if not self.listening:
+                return
+            if high and self.rise is None:
+                self.rise = ticks
+            elif not high and self.rise is not None:
+                self.width = self.echo.pin_factory.ticks_diff(ticks, self.rise)
+                self.listening = False
+                self.complete.set()
+
+    def read_m(self):
+        delay = self.config.ultrasonic_min_interval - (time.monotonic() - self.last_trigger)
+        if delay > 0:
+            time.sleep(delay)
+        with self.lock:
+            self.listening = False
+            self.rise = self.width = None
+            self.complete.clear()
+            if self.echo.is_active:
+                return None  # stuck high, or an unfinished previous echo
+            self.listening = True
+        self.last_trigger = time.monotonic()
+        try:
+            try:
+                self.trigger.on()
+                time.sleep(0.00001)
+            finally:
+                self.trigger.off()
+            received = self.complete.wait(self.config.ultrasonic_timeout)
+        finally:
+            with self.lock:
+                self.listening = False
+        with self.lock:
+            width = self.width
+        if not received or width is None or not 0 < width <= self.config.ultrasonic_timeout:
+            return None
+        distance = width * 343.0 / 2
+        if not math.isfinite(distance) or not self.config.min_range_m <= distance <= self.config.max_range_m:
+            return None
+        return distance
+
+    def close(self):
+        with self.lock:
+            self.listening = False
+        self.complete.set()
+        try:
+            if self.trigger is not None:
+                try:
+                    self.trigger.off()
+                finally:
+                    self.trigger.close()
+        finally:
+            if self.echo is not None:
+                self.echo.pin.when_changed = None
+                self.echo.close()
+
+
 class HardwareSensors:
     def __init__(self, config):
+        config.validate(sensors_only=True)
         from gpiozero import DigitalInputDevice
-        self.cliffs, self.tap_input, self.range = {}, None, None
+        self.cliffs, self.ir, self.tap_input, self.range = {}, {}, None, None
         self.tap_lock = threading.Lock()
         self.tap_pending = False
         self.last_tap = -math.inf
@@ -84,6 +178,9 @@ class HardwareSensors:
             for name, pin in config.cliff_pins.items():
                 self.cliffs[name] = DigitalInputDevice(pin, pull_up=config.cliff_pull_up)
             self.cliff_active = config.cliff_active_state
+            for name, pin in config.ir_pins.items():
+                self.ir[name] = DigitalInputDevice(pin, pull_up=config.ir_pull_up)
+            self.ir_active = config.ir_active_state
             if config.tap_pin is not None:
                 self.tap_input = DigitalInputDevice(config.tap_pin, pull_up=config.tap_pull_up, bounce_time=0.08)
                 if config.tap_active_state:
@@ -92,6 +189,8 @@ class HardwareSensors:
                     self.tap_input.when_deactivated = self._on_tap
             if config.tof_backend == 'vl53l0x':
                 self.range = VL53L0XRange(config)
+            elif config.tof_backend == 'hcsr04':
+                self.range = HCSR04Range(config)
             else:
                 module, name = config.tof_factory.split(':')
                 self.range = getattr(importlib.import_module(module), name)(config)
@@ -116,8 +215,11 @@ class HardwareSensors:
     def read_range(self):
         return self.range.read_m()
 
+    def read_ir(self):
+        return {name: bool(device.is_active == self.ir_active) for name, device in self.ir.items()}
+
     def close(self):
-        for device in list(self.cliffs.values()) + [self.tap_input, self.range]:
+        for device in list(self.cliffs.values()) + list(self.ir.values()) + [self.tap_input, self.range]:
             if device is not None:
                 device.close()
 
