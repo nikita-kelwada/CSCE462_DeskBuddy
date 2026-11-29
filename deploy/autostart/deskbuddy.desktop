@@ -1,0 +1,9 @@
+[Desktop Entry]
+# Autostart DeskBuddy when the Pi desktop logs in (runs inside the Wayland session,
+# so the cat display works). Install:
+#   mkdir -p ~/.config/autostart && cp deploy/autostart/deskbuddy.desktop ~/.config/autostart/
+# Remove that file to stop autostarting. Log: ~/deskbuddy.log
+Type=Application
+Name=DeskBuddy
+Exec=sh -c 'sleep 5; /home/fefeso/462/CSCE462_Project/scripts/start_deskbuddy.sh > /home/fefeso/deskbuddy.log 2>&1'
+X-GNOME-Autostart-enabled=true

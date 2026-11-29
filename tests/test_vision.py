@@ -11,8 +11,8 @@ try:
 except ImportError:
     cv2 = np = None
 
-from camera import PersonTracker
-from config import Config
+from deskbuddy.camera import PersonTracker
+from deskbuddy.config import Config
 
 
 @unittest.skipIf(cv2 is None, 'Install requirements-vision.txt for OpenCV pipeline checks')
@@ -69,7 +69,7 @@ class VisionTests(unittest.TestCase):
         self.assertTrue(frame)
 
     def test_missing_cascade_is_a_camera_fault(self):
-        with self.assertLogs('camera',level='ERROR'):
+        with self.assertLogs('deskbuddy.camera',level='ERROR'):
             person,frame=self.run_tracker(face_cascade_path=str(Path(self.temp.name)/'missing.xml'))
         self.assertFalse(person.valid)
         self.assertIsNone(frame)

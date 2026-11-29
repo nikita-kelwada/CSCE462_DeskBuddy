@@ -5,8 +5,8 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from camera import MockCamera, PersonTracker
-from config import load_config
+from deskbuddy.camera import MockCamera, PersonTracker
+from deskbuddy.config import load_config
 
 
 def main():

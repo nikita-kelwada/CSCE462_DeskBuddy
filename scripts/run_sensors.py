@@ -5,8 +5,8 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import load_config
-from sensors import HardwareSensors, MockSensors, RangeWorker
+from deskbuddy.config import load_config
+from deskbuddy.sensors import HardwareSensors, MockSensors, RangeWorker
 
 
 def main():

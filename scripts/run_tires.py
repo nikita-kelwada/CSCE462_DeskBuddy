@@ -5,8 +5,8 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import load_config
-from main import Application
+from deskbuddy.config import load_config
+from deskbuddy.main import Application
 
 
 def main():

@@ -1,18 +1,22 @@
-The default holographic character loads the user's original CatMegaFree sheets
-from ../CatMegaFree. No frame separation or asset conversion is needed. See
-../docs/SPRITES.md for the inspected regions, animation policy and demo controls.
-Only the cat is drawn on black; UI crops remain separate from the LED renderer.
+# Active Deskbuddy assets
 
-The preserved legacy character is the free, pre-rendered Microsoft Fluent animated cat in
-fluent_cat/. Its original license, source, and adaptation notes are included there.
-Pygame loads a single PNG atlas and follows the frame timing in animation.json.
+- `cats/MochiFree/Idle.png`: original idle and sitting frames; also the web logo.
+- `cats/MochiFree/Box3.png`: box animation and celebration fallback.
+- `cats/PochiFree/FreeSprites.png`: sleeping frames. Other art on the same source
+  sheet is retained because the sleeping frames share that PNG.
+- `cats/Siamese/JumpCatttt.png`: original 13-frame approach animation from the
+  user's AllCatsDemo archive; see its accompanying source note.
+- `cats/CatUIFree/free.png`: browser play/pause/paw button artwork.
+- `models/`: shared YuNet face and NanoDet person models, loaded locally.
 
-config.py's character_pack selects an asset pack, relative to the project root.
-A missing pack uses the original procedural ghost. An invalid pack reports an
-error rather than silently displaying broken artwork.
+The app and hardware diagnostics both read this directory. Paths are anchored
+in `deskbuddy/paths.py`, so assets work independently of the shell's current folder.
+The default `character_pack` is `assets/cats`.
 
-CatPilot.blend and catPilotTex.png are preserved downloads. The application does
-not open these files or invoke Blender. They are not required to run the cat.
+Unused Blender downloads, the legacy Fluent cat, duplicate cat packs and duplicate
+model files were removed. No asset conversion or Blender installation is needed.
+The local Pixelify Sans font and its OFL license remain in `web/fonts/`.
 
-Optional sound overrides: greeting.wav, notification.wav, celebration.wav, tap.wav.
-The original procedural character remains available as a fallback in ../display.py.
+Optional user sound overrides are `greeting.wav`, `notification.wav`,
+`celebration.wav`, and `tap.wav` here for the Pygame backend, or
+`cat_sounds/<name>.wav` for the cat-sound backend. They are not bundled.

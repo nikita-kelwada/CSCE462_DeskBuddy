@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from config import Config
-from motors import GPIOZeroDriver, Motion, STOP
-from sensors import HardwareSensors, HCSR04Range
+from deskbuddy.config import Config
+from deskbuddy.motors import GPIOZeroDriver, Motion, STOP
+from deskbuddy.sensors import HardwareSensors, HCSR04Range
 
 
 class HardwareAdapterTests(unittest.TestCase):
@@ -90,7 +90,7 @@ class HardwareAdapterTests(unittest.TestCase):
         module=SimpleNamespace(create=lambda config:range_source)
         config=Config(cliff_pins={'front_left':1},ir_pins={'front':2},tap_pin=3,
                       cliff_active_state=True,ir_active_state=False,tof_backend='plugin',tof_factory='my_range:create')
-        with patch.dict('sys.modules',{'gpiozero':gpio}),patch('sensors.importlib.import_module',return_value=module):
+        with patch.dict('sys.modules',{'gpiozero':gpio}),patch('deskbuddy.sensors.importlib.import_module',return_value=module):
             sensors=HardwareSensors(config)
             self.assertEqual(sensors.read_cliffs(),{'front_left':False})
             self.assertEqual(sensors.read_ir(),{'front':True})
@@ -188,8 +188,8 @@ class PersonModelTests(unittest.TestCase):
             import numpy as np
         except ImportError:
             self.skipTest('OpenCV not installed')
-        from config import load_config
-        from hardware import PersonDetector
+        from deskbuddy.config import load_config
+        from deskbuddy.hardware import PersonDetector
         config = load_config(str(Path(__file__).resolve().parents[1] / 'config.deskbuddy.json'))
         self.assertEqual(config.vision_backend, 'person')
         detector = PersonDetector(config)

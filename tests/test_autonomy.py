@@ -1,10 +1,10 @@
 import unittest
 
-from autonomy import FacingController
-from camera import Person
-from config import Config
-from motors import STOP
-from sensors import SensorReading
+from deskbuddy.autonomy import FacingController
+from deskbuddy.camera import Person
+from deskbuddy.config import Config
+from deskbuddy.motors import STOP
+from deskbuddy.sensors import SensorReading
 
 
 class FacingTests(unittest.TestCase):

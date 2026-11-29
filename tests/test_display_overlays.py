@@ -2,8 +2,8 @@ import math
 import os
 import unittest
 
-from display_overlays import DisplayNotifications,focus_countdown
-from timer import Countdown
+from deskbuddy.display_overlays import DisplayNotifications,focus_countdown
+from deskbuddy.timer import Countdown
 
 
 class OverlayStateTests(unittest.TestCase):
@@ -59,9 +59,9 @@ except ImportError:
 @unittest.skipIf(pygame is None,'Pygame optional for core robot tests')
 class OverlayRenderingTests(unittest.TestCase):
     def setUp(self):
-        from behaviors import Companion,State
-        from config import Config
-        from display import Display
+        from deskbuddy.behaviors import Companion,State
+        from deskbuddy.config import Config
+        from deskbuddy.display import Display
         self.config=Config(fullscreen=False)
         self.display=Display(self.config)
         self.pet=Companion(self.config,10)
@@ -82,7 +82,7 @@ class OverlayRenderingTests(unittest.TestCase):
         self.assertIs(cached,r.cache['focus'][1])
         self.display.render(self.pet,11,'')
         self.assertEqual(r.cache['focus'][0][0],'24:59')
-        from behaviors import State
+        from deskbuddy.behaviors import State
         self.pet.transition(State.IDLE,11.1)
         self.display.render(self.pet,11.1,'')
         self.assertNotIn('focus',r.last_rects)
@@ -111,7 +111,7 @@ class OverlayRenderingTests(unittest.TestCase):
         self.assertEqual(b.manager.player.elapsed,phase,'overlay time must pass even when the cat is paused')
 
     def test_larger_render_canvas_is_still_centered_and_background_is_black(self):
-        from behaviors import State
+        from deskbuddy.behaviors import State
         self.pet.transition(State.IDLE,10)
         self.display.render(self.pet,10,'')
         self.assertEqual(self.character.behavior.manager.scaled_frame(6).get_size(),(384,384))

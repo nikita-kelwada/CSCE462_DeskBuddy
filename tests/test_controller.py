@@ -7,14 +7,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-from behaviors import Companion, State
-from camera import Person
-from config import Config, load_config
-from main import Application
-from motors import MockMotorDriver, MotorController, Motion, STOP, decide_motion
-from safety import SafetyMonitor
-from sensors import MockSensors, RangeWorker, SensorReading
-from timer import Countdown
+from deskbuddy.behaviors import Companion, State
+from deskbuddy.camera import Person
+from deskbuddy.config import Config, load_config
+from deskbuddy.main import Application
+from deskbuddy.motors import MockMotorDriver, MotorController, Motion, STOP, decide_motion
+from deskbuddy.safety import SafetyMonitor
+from deskbuddy.sensors import MockSensors, RangeWorker, SensorReading
+from deskbuddy.timer import Countdown
 
 
 class Box:
@@ -254,7 +254,7 @@ class IntegrationTests(unittest.TestCase):
                 app.run(duration=2.95, demo=True)
             outputs = [motion for motion, _ in trace]
             self.assertTrue(any(m.left > 0 and m.right > 0 for m in outputs), 'demo must approach')
-            # Follower (test_ev.py behaviour): curve toward a person on the left, inside wheel slowed.
+            # Follower (hardware diagnostic behaviour): curve toward a person on the left, inside wheel slowed.
             self.assertTrue(any(0 <= m.left < m.right for m in outputs), 'demo must curve left')
             edge_outputs = [motion for motion, reason in trace if 'Desk edge' in reason]
             self.assertTrue(edge_outputs, 'demo must exercise the edge fault')

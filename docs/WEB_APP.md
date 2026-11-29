@@ -16,7 +16,7 @@ Open http://localhost:8000. The app has three views:
   reminders and automatic facing.
 
 The visual system uses cream/peach/sage colours, square pixel-edged controls and
-original paw/play/pause UI assets from `CatMegaFree/CatUIFree/free.png`. Headings
+original paw/play/pause UI assets from `assets/cats/CatUIFree/free.png`. Headings
 and numeric readouts use a locally bundled Pixelify Sans; body text uses the
 system sans-serif. Font attribution/license are in `web/fonts/`. Nothing is
 fetched from the internet at runtime.
@@ -36,7 +36,7 @@ SDL initialization/closing/rendering stays on the server's main thread.
 Closing the LED window, including its native close button, parks manual movement
 and leaves the controller, focus timer and speaker running. Mirror/rotate settings
 persist locally and apply to the separate output. Startup `--display` and
-`--fullscreen` options still work. The existing `config.py` display geometry is
+`--fullscreen` options still work. The existing `deskbuddy/config.py` display geometry is
 used; automatic monitor discovery/selection from the web app is not implemented.
 
 The open/close commands park movement, without bypassing or resetting safety.
@@ -78,7 +78,7 @@ For the connected Pi HDMI screen, run the controller on the Pi's desktop:
 ```
 
 The browser may run on another computer, but the Pygame output is on the machine
-running Python. Default geometry is 800×480, configurable in `config.py`/local JSON.
+running Python. Default geometry is 800×480, configurable in `deskbuddy/config.py`/local JSON.
 This does not verify a physical monitor; test its placement on the Pi.
 
 Manual web driving uses the minimum of configured forward/reverse/turn power

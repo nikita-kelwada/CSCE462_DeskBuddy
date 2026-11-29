@@ -5,13 +5,13 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import load_config
+from deskbuddy.config import load_config
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hardware', action='store_true', help='Required to access GPIO inputs')
-    parser.add_argument('--config', default='config.pi3b-l298n.example.json')
+    parser.add_argument('--config', default='config.deskbuddy.json')
     parser.add_argument('--duration', type=float, default=60)
     args = parser.parse_args(argv)
     if not args.hardware:

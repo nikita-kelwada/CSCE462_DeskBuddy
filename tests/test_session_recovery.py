@@ -3,13 +3,13 @@ import tempfile
 import time
 import unittest
 
-from config import Config
-from web_app import Dashboard
+from deskbuddy.config import Config
+from deskbuddy.web_app import Dashboard
 
 
 class RecoveryTests(unittest.TestCase):
     def test_repeated_plan_recovers_round_and_frozen_lengths(self):
-        from behaviors import State
+        from deskbuddy.behaviors import State
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'plan.sqlite3'
             first=Dashboard(Config(focus_seconds=30,break_seconds=5,focus_repeats=3),path)
@@ -36,7 +36,7 @@ class RecoveryTests(unittest.TestCase):
             finally:second.close()
 
     def test_restart_during_celebration_recovers_upcoming_break_paused(self):
-        from behaviors import State
+        from deskbuddy.behaviors import State
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'plan.sqlite3'
             first=Dashboard(Config(focus_seconds=30,break_seconds=5,focus_repeats=2),path)

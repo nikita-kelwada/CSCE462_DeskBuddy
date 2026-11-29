@@ -7,7 +7,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from config import load_config
+from deskbuddy.config import load_config
 
 
 def inspect_setup(config_path=None, *, hardware=False, live_camera=False, display=False, sound=False):
@@ -25,6 +25,8 @@ def inspect_setup(config_path=None, *, hardware=False, live_camera=False, displa
     for filename in ('web/index.html','web/app.js','web/style.css'):
         add(filename,(ROOT/filename).is_file())
     dependencies={'pygame':display or sound,'cv2':hardware or live_camera,'gpiozero':hardware}
+    if config and hardware and config.tap_backend == 'mpu6050':
+        dependencies['smbus2'] = True
     if config and hardware and config.tof_backend=='vl53l0x':
         dependencies.update(board=True,adafruit_vl53l0x=True)
     if config and (hardware or live_camera) and config.camera_backend=='picamera2':
@@ -40,8 +42,16 @@ def inspect_setup(config_path=None, *, hardware=False, live_camera=False, displa
         if not pack.is_absolute():pack=ROOT/pack
         catmega = all((pack/relative).is_file() for relative in (
             'MochiFree/Idle.png','MochiFree/Box3.png','PochiFree/FreeSprites.png','CatUIFree/free.png'))
-        add('Character pack',catmega or (pack/'animation.json').is_file(),display,
-            'CatMegaFree original PNGs' if catmega else 'Legacy atlas or configured asset pack')
+        add('Character pack',catmega or not config.character_pack,display,
+            'Original cat sprite sheets' if catmega else 'Procedural fallback' if not config.character_pack else 'Missing cat sprite sheets')
+        for relative in ('assets/cats/MochiFree/Idle.png','assets/cats/CatUIFree/free.png','web/fonts/PixelifySans.ttf'):
+            add(relative,(ROOT/relative).is_file())
+        if hardware or live_camera:
+            for key in ('person_model','yunet_model'):
+                if config.vision_backend in ('person','yunet'):
+                    model=Path(getattr(config,key))
+                    if not model.is_absolute():model=ROOT/model
+                    add(f'Vision model: {key}',model.is_file(),config.vision_backend=='person' or key=='yunet_model',str(model))
         add('IR sensor assignments',bool(config.ir_pins),False,
             'Enter confirmed digital IR pins/polarity; empty means no IR obstacle protection')
         if hardware:

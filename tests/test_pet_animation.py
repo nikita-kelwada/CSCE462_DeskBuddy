@@ -16,9 +16,9 @@ try:
 except ImportError:
     pygame = None
 if pygame is not None:
-    from catmega_assets import load_catmega_assets
-    from pet_animation import PetAnimationBehavior
-    from sprite_animation import AnimationClip, AnimationManager, AnimationPlayer, SpriteSheet, pixel_scale
+    from deskbuddy.catmega_assets import load_catmega_assets
+    from deskbuddy.pet_animation import PetAnimationBehavior
+    from deskbuddy.sprite_animation import AnimationClip, AnimationManager, AnimationPlayer, SpriteSheet, pixel_scale
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,7 +37,7 @@ class SpriteAnimationTests(unittest.TestCase):
 
     def test_original_strips_and_normalized_canvas(self):
         for name,count,path in [('idle',10,'MochiFree/Idle.png'),('box',4,'MochiFree/Box3.png')]:
-            sheet = SpriteSheet(ROOT/'CatMegaFree'/path)
+            sheet = SpriteSheet(ROOT/'assets/cats'/path)
             raw = sheet.horizontal_strip((32,32),count)
             clip = self.assets.animations[name]
             self.assertEqual(len(clip.frames),count)
@@ -57,7 +57,7 @@ class SpriteAnimationTests(unittest.TestCase):
             self.assertEqual(frame.get_at((0,0)).a,0)
 
     def test_siamese_approach_uses_all_original_jump_frames(self):
-        sheet = SpriteSheet(ROOT/'CatMegaFree/Siamese/JumpCatttt.png', (416,32))
+        sheet = SpriteSheet(ROOT/'assets/cats/Siamese/JumpCatttt.png', (416,32))
         clip = self.assets.animations['approach']
         self.assertEqual(len(clip.frames),13)
         for frame, source in zip(clip.frames,sheet.horizontal_strip((32,32),13)):
@@ -93,7 +93,7 @@ class SpriteAnimationTests(unittest.TestCase):
     def test_optional_celebration_sheets_extract_original_frames_when_available(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)/'CatMegaFree'
-            shutil.copytree(ROOT/'CatMegaFree',root)
+            shutil.copytree(ROOT/'assets/cats',root)
             for name,color in [('Dance',(200,100,50,255)),('Excited',(100,200,50,255))]:
                 sheet=pygame.Surface((96,32),pygame.SRCALPHA)
                 pygame.draw.rect(sheet,color,(5,5,10,10))
@@ -290,8 +290,8 @@ class BehaviorTests(unittest.TestCase):
 class DisplayContractTests(unittest.TestCase):
     def test_existing_task_api_signals_character_without_adding_gameplay(self):
         from unittest.mock import Mock
-        from config import Config
-        from web_app import Dashboard
+        from deskbuddy.config import Config
+        from deskbuddy.web_app import Dashboard
         dashboard = Dashboard(Config(),':memory:')
         display = Mock()
         dashboard.app.display = display
@@ -305,9 +305,9 @@ class DisplayContractTests(unittest.TestCase):
         finally:dashboard.close()
 
     def test_idle_display_has_only_the_cat_no_legacy_labels(self):
-        from behaviors import Companion,State
-        from config import Config
-        from display import Display
+        from deskbuddy.behaviors import Companion,State
+        from deskbuddy.config import Config
+        from deskbuddy.display import Display
         config=Config(width=320,height=240,fullscreen=False)
         display=Display(config)
         try:

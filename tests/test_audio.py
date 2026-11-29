@@ -2,8 +2,8 @@ import math
 import unittest
 from unittest.mock import Mock
 
-from audio import Audio
-from config import Config
+from deskbuddy.audio import Audio
+from deskbuddy.config import Config
 
 
 class AudioTests(unittest.TestCase):

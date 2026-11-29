@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from config import Config
-from web_app import Dashboard
+from deskbuddy.config import Config
+from deskbuddy.web_app import Dashboard
 
 
 class WebControlTests(unittest.TestCase):
@@ -67,7 +67,7 @@ class WebControlTests(unittest.TestCase):
 
     def test_display_request_is_queued_and_does_not_initialize_sdl_in_http_handler(self):
         d=self.dashboard
-        with patch('display.Display') as factory:
+        with patch('deskbuddy.display.Display') as factory:
             state=d.command('/api/display',{'action':'open'})
             self.assertTrue(state['display']['requested']);self.assertFalse(state['display']['enabled'])
             factory.assert_not_called()
@@ -81,7 +81,7 @@ class WebControlTests(unittest.TestCase):
 
     def test_display_failure_is_reported_without_stopping_controller(self):
         d=self.dashboard
-        with patch('display.Display',side_effect=RuntimeError('missing display')):
+        with patch('deskbuddy.display.Display',side_effect=RuntimeError('missing display')):
             d.command('/api/display',{'action':'open'})
             with self.assertLogs(level='ERROR'):d.display_step()
         state=d.snapshot()
@@ -95,7 +95,7 @@ class WebControlTests(unittest.TestCase):
         d=self.dashboard
         window=MagicMock();window.events.return_value=[]
         window.render.side_effect=RuntimeError('Surfaces must not be locked during blit')
-        with patch('display.Display',return_value=window):
+        with patch('deskbuddy.display.Display',return_value=window):
             d.command('/api/display',{'action':'open'})
             with self.assertLogs(level='ERROR'):d.display_step()
             window.close.assert_called_once()
@@ -166,7 +166,7 @@ class DisplayAudioTests(unittest.TestCase):
             finally:d.close()
 
     def test_led_tracks_short_focus_pause_completion_and_sleep(self):
-        from behaviors import State
+        from deskbuddy.behaviors import State
         with patch.dict(os.environ,{'SDL_VIDEODRIVER':'dummy','SDL_AUDIODRIVER':'dummy'}):
             d=Dashboard(Config(),':memory:')
             try:

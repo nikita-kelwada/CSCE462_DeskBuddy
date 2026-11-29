@@ -1,201 +1,105 @@
-# Raspberry Pi 3B+ hardware test setup
+# Current Deskbuddy hardware
 
-The supplied parts list selects an L298N driver, TCRT5000/LM393 digital cliff
-modules, HC-SR04 ultrasonic range sensor, Camera Module 3, and an MPU6050 intended
-for tap detection. No physical hardware has been tested.
+The final robot uses a Raspberry Pi 3B+, L298N driver, four individual digital
+TCRT5000/LM393 cliff sensors, HC-SR04, MPU6050, Camera Module 3, speaker and a
+front-facing HDMI display. No acrylic reflector is part of this design.
 
-Copy `config.pi3b-l298n.example.json` to `config.local.json` after resolving the
-items below. The example records known connections and deliberately cannot arm
-motors. It preserves the requested shared cliff wiring as two grouped inputs;
-false verification flags mean electrical behavior/coverage remain untested.
-All pin numbers below use BCM numbering.
+The authoritative software profile is `../config.deskbuddy.json`, loaded by
+`../scripts/start_deskbuddy.sh`. Drivers live in `../deskbuddy/hardware.py` and
+`../deskbuddy/sensors.py`. Configuration establishes software assignments, not a
+measurement or physical inspection of every wire.
 
-## Known connections and unresolved wiring
+## Current GPIO assignments
 
-| Connection | BCM GPIO | Configuration |
-| --- | --- | --- |
-| L298N IN1 / IN2 | 5 / 6 | `left_pins` (channel A; verify actual wheel side) |
-| L298N IN3 / IN4 | 13 / 19 | `right_pins` (channel B; verify actual wheel side) |
-| L298N ENA and ENB together | 25 | `motor_enable_pin`; `l298n_shared_enable` adapter |
-| Both front cliff D0 outputs | 26 shared | `front_pair`: one combined input |
-| Both rear cliff D0 outputs | 21 shared | `rear_pair`: one combined input |
-| HC-SR04 Trig | 16 | `ultrasonic_trigger_pin` |
-| HC-SR04 Echo | 20 through voltage reduction | `ultrasonic_echo_pin` |
-| Camera Module 3 | CSI camera connector | `camera_backend: "picamera2"` |
-| Separate forward-facing IR obstacle modules | Not supplied | Leave `ir_pins` empty until wired |
-| MPU6050 | Wiring not supplied | Disabled; current digital tap adapter does not implement MPU6050 |
-| Speaker | Connection not supplied | Uses Pi OS selected audio output with `--sound` |
+All GPIO numbers in code use BCM numbering. Physical pins refer to the Pi's 40-pin header.
 
-The software supports the requested shared wiring: each group is one GPIO device,
-with no left/right distinction. Either group's cliff signal stops all movement.
-It cannot determine which physical member triggered a group.
+| Component signal | BCM GPIO | Physical pin | Implementation |
+|---|---:|---:|---|
+| L298N IN1, left forward input | 5 | 29 | `left_pins[0]` |
+| L298N IN2, left reverse input | 6 | 31 | `left_pins[1]` |
+| L298N IN3, right forward input | 13 | 33 | `right_pins[0]` |
+| L298N IN4, right reverse input | 19 | 35 | `right_pins[1]` |
+| L298N ENA + ENB shared | 25 | 22 | `motor_enable_pin` |
+| Front-left cliff D0 | 26 | 37 | `cliff_pins.front_left` |
+| Front-right cliff D0 | 23 | 16 | `cliff_pins.front_right` |
+| Rear-left cliff D0 | 21 | 40 | `cliff_pins.rear_left` |
+| Rear-right cliff D0 | 12 | 32 | `cliff_pins.rear_right` |
+| HC-SR04 Trig | 16 | 36 | `ultrasonic_trigger_pin` |
+| HC-SR04 Echo, after voltage reduction | 20 | 38 | `ultrasonic_echo_pin` |
+| MPU6050 SDA, usual I2C bus 1 mapping | 2 | 3 | `SMBus(1)`; header routing inferred from the bus |
+| MPU6050 SCL, usual I2C bus 1 mapping | 3 | 5 | `SMBus(1)`; header routing inferred from the bus |
 
-The LM393 comparator has an open-collector output, which can support a shared
-line with suitable circuitry. This does not establish the output polarity or
-pull-up voltage of a complete third-party module. If each module pulls LOW on
-cliff, either can pull a shared line LOW. If each pulls LOW on safe surface,
-the member still over the desk can mask the member over an edge; merely inverting
-the GPIO interpretation in software cannot recover that hidden signal.
-See [TI's LM393 specification](https://www.ti.com/product/LM393).
+The old shared-cliff arrangement is retained only as an alternative-adapter test
+fixture under `../config/examples/shared-cliffs.json`. It is not the final wiring.
 
-Keep the physical wiring as supplied while testing its combined behavior. Motor
-operation requires `cliff_shared_verified: true`, set only after the following
-test passes for each member. If it fails, direct shared D0 wiring cannot provide
-the required independent edge protection; a polarity/combining circuit change
-or individual inputs would be necessary. The software cannot fix electrical masking.
+## Motors and cliff inputs
 
-### Check the shared lines without motors or the range sensor
+`TrimmedL298NDriver` creates one shared PWM-capable enable at 1000 Hz and the four
+direction outputs at 500 Hz. Normal movement holds enable high and applies power
+per wheel on the direction inputs. A stop brakes briefly with both inputs high,
+then drops outputs to coast. Actual output-terminal labels, motor lead polarity,
+board regulator wiring and power-source connections must be checked on the robot.
+Driver comments describe a 5 V motor supply; they do not identify its source.
 
-First verify the D0 line voltages are Pi-compatible. Disconnect motor power and
-support the robot. Run from the repository root:
+Remove ENA/ENB enable jumpers before externally driving their shared enable net.
+The separate regulator jumper depends on the exact L298N breakout and supply;
+its actual position is not documented. All logic must share a ground reference.
 
-```sh
-python scripts/read_cliffs.py --hardware --config config.pi3b-l298n.example.json --duration 60
-```
+The current profile uses `cliff_pull_up: false` and `cliff_active_state: true`:
+GPIO inputs have pull-downs and HIGH means edge. Confirm that every physical module
+matches this polarity and supplies a Pi-compatible output. Module VCC wiring and
+any external D0 level protection are not documented. A0 is not used by the software.
+Directional protection blocks movement toward a triggered edge. Both front and rear
+edges stop motion. Operator emergency stop remains latched until reset.
 
-This initializes ONLY GPIO26 and GPIO21 as inputs. It does not touch the motor,
-enable, ultrasonic, or camera pins and does not require the Echo verification flag.
-It prints `raw_gpio` levels and `interpreted_cliff` flags. Determine actual polarity
-from raw levels before relying on the interpreted values, then repeat with an
-edited local configuration. There must be a distinct, consistent cliff level for
-all three edge cases within each pair:
+## Range sensor and IMU
 
-| Physical condition for a pair | Required combined interpretation |
-| --- | --- |
-| Both sensors over the desk | Safe |
-| Left sensor over an edge, right over the desk | Cliff |
-| Right sensor over an edge, left over the desk | Cliff |
-| Both sensors over an edge | Cliff |
+The current HC-SR04 adapter is `GpiozeroRange`. Both the driver and the retained
+hardware diagnostic describe a **1 kOhm / 2 kOhm Echo divider**. The repository does
+not show the installed resistor order or breadboard junction. Verify the actual
+circuit: a standard 5 V Echo must not connect directly to a Pi GPIO input.
+`ultrasonic_echo_protected: true` records configuration intent; it is not a voltage reading.
 
-Repeat for the front and rear pairs. Support/withdraw a test surface under each
-sensor rather than allowing the robot to fall. Do not set `cliff_shared_verified`
-if only the both-over-edge test works. This diagnostic does not automatically
-certify the wiring or change verification flags.
+The MPU6050 tap detector is implemented in `MPUTapSource` / `TapDetector`, using
+`smbus2`, I2C bus 1 and default address `0x68`. It polls acceleration; no INT GPIO
+is assigned. Tap groups wake/react/acknowledge in the companion state machine.
+IMU breakout VCC, ground pin selection, AD0 wiring and pull-up circuitry must be
+recorded from the physical build; they cannot be inferred from the address alone.
 
-The MPU6050 is an I2C accelerometer/gyroscope. Detecting a tap requires an I2C
-adapter and calibrated acceleration logic, rather than assigning `tap_pin` to
-SDA/SCL or treating it as a digital vibration switch. It is not implemented yet;
-leave `tap_pin` null. Send the module wiring before adding this optional feature.
+## Camera, screen, speaker and power
 
-## Electrical checks before power
+- Camera Module 3 uses the CSI connector through Picamera2; no 40-pin GPIO is assigned.
+- The final screen uses HDMI and faces the user directly. Its separate power source,
+  rating and cable are not specified in the repository.
+- Cat sounds select `plughw:CARD=Headphones,DEV=0`, the Pi's headphone audio output.
+  Speaker/amplifier model, power and cable details are not recorded.
+- Pi, driver and sensor logic require a common ground reference. Actual ground-header
+  pins, breadboard rail bridges, power-bank ports, motor supply branching and module
+  VCC rails must be traced on the assembled robot.
+- Pi GPIO signals are 3.3 V logic. Do not apply 5 V or motor power to a GPIO input.
 
-- Power down before changing connections. Provide a common logic ground between
-  Pi, driver, and sensors; power the motors from a suitable motor supply.
-- Standard HC-SR04 Echo is a 5 V signal. Use a suitable divider/level shifter
-  between Echo and GPIO20. GPIO Zero documents an example using 330 ohms from Echo
-  to the GPIO junction and 470 ohms from the junction to ground (about 2.94 V at
-  5 V input). Confirm the actual circuit before setting
-  `ultrasonic_echo_protected` true. Do not connect raw Echo to a Pi input.
-- Remove the L298N **ENA and ENB enable jumpers** before connecting their enable
-  inputs to GPIO25. Do not confuse these with a board's separate 5 V regulator
-  jumper, which depends on the board and motor supply. Verify the board schematic.
-  The software uses one shared enable device, disables it for stop/fault/shutdown,
-  and varies wheel power using PWM on the direction inputs. Independent wheel
-  speed remains available even though ENA and ENB share one gate. Add an external
-  pull-down/interlock if needed to keep enable low during boot/process failure.
-- Verify each TCRT module's D0 output/pull-up voltage is Pi-compatible. A module
-  powered from 5 V may have a 5 V pull-up; an LM393 label alone does not establish
-  that the complete board output is safe for a Pi. Use compatible supply/level
-  conversion as required by the actual board. Leave A0 unconnected for this
-  digital adapter.
+## Test the hardware independently
 
-References: [GPIO Zero HC-SR04 wiring](https://gpiozero.readthedocs.io/en/stable/api_input.html#distancesensor-hc-sr04),
-[Raspberry Pi GPIO electrical guidance](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio-pins),
-[ST L298 datasheet](https://www.st.com/resource/en/datasheet/l298.pdf),
-[HC-SR04 module specification](https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf),
-[MPU6050 manufacturer specification](https://dlnmh9ip6v2uc.cloudfront.net/datasheets/Sensors/IMU/PS-MPU-6000A-00v2-2.pdf).
-The IC datasheets do not specify every third-party breakout board's wiring.
-
-## Install and test in order
-
-From the repository folder on a Pi desktop with Python 3.10 or newer:
+Stop the main controller first. Use only one owner of the GPIO/camera at a time.
+Support the robot with wheels lifted for motor tests.
 
 ```sh
-sudo apt update
-sudo apt install python3-venv python3-pygame python3-opencv python3-gpiozero python3-picamera2
-python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
+python3 scripts/hardware/diagnostics.py check
+python3 scripts/hardware/diagnostics.py watch
+python3 scripts/hardware/diagnostics.py imu
+python3 scripts/hardware/diagnostics.py tap
+python3 scripts/hardware/diagnostics.py steer
+python3 scripts/read_cliffs.py --hardware --config config.deskbuddy.json --duration 60
+python3 scripts/run_sensors.py --hardware --config config.deskbuddy.json --duration 60
 ```
 
-No Adafruit ToF package is needed for HC-SR04; this adapter uses GPIO Zero. Do not
-install another OpenCV pip distribution over the OS-provided OpenCV unnecessarily.
-
-### 1. Camera and speaker, with simulated wheels/sensors
-
-The supplied profile can select the camera while shared cliff behavior is unverified:
+`read_cliffs.py` opens only cliff inputs. Preflight checks configuration, files and
+packages without accessing hardware:
 
 ```sh
-python web_app.py --live-camera --config config.pi3b-l298n.example.json --sound
+python3 scripts/check_setup.py --hardware --config config.deskbuddy.json --display --sound
 ```
 
-Open `http://localhost:8000/?view=hardware`. The simplified layout shows the real
-camera and real local speaker controls; the mode badge correctly says SIMULATION
-because wheels and range/cliff inputs are mock. Enter/leave the camera view to
-check the person indicator. Change **Volume**, release the slider to save, then
-click **Test beep on robot**. Audio comes from the Pi OS selected output. No
-animated character window opens. Stop with Ctrl+C before starting another process.
-
-For a camera-only terminal check:
-
-```sh
-python scripts/run_camera.py --hardware --config config.pi3b-l298n.example.json --duration 20 --output /tmp/camera.jpg
-```
-
-Expect `valid=True`, detection changes, and horizontal values negative left,
-positive right. Open `/tmp/camera.jpg` to inspect a frame. This is a lightweight
-body/face detector, not identity recognition or a guarantee of detecting every pose.
-
-### 2. Range and cliff inputs, without any motor GPIO access
-
-After checking the shared cliff lines and verifying Echo protection,
-copy/edit the profile. Leave `footprint_verified` and `rear_verified` false:
-
-```sh
-python scripts/run_sensors.py --hardware --config config.local.json --duration 60
-```
-
-This read-only check no longer requires a motor configuration or footprint claim.
-It prints range in metres, raw cliff GPIO levels (0/1), interpreted cliff flags,
-and any configured forward IR obstacle flags. Move a flat object in front of the
-HC-SR04; values should change. A missing, stuck, too-short, out-of-range, or timed
-out echo returns invalid, never a retained previous good value.
-
-Move a piece of the actual desk surface under/away from each downward sensor,
-with the robot supported and motor power disconnected. Each sensor must report
-`False` on a supported surface and `True` when the surface is absent. Adjust the
-module potentiometers/mounting and software polarity from measurements:
-
-- `cliff_pull_up: true` gives GPIO Zero a logical active value when raw GPIO is LOW.
-- With that pull-up, set `cliff_active_state: false` if **HIGH means cliff**;
-  use `true` if **LOW means cliff**.
-- All cliff sensors currently share these settings; mixed polarities require an
-  adapter change. The example's polarity is unverified and must be measured.
-
-Only claim `footprint_verified: true` after checking placement over the swept
-wheel footprint and adequate stopping margins. Set `rear_verified: true` only
-after separately verifying rear protection; otherwise reverse remains blocked.
-
-### 3. Integrated controls with real wheels lifted
-
-After the previous checks, run:
-
-```sh
-python scripts/check_setup.py --hardware --config config.local.json --sound
-python web_app.py --hardware --config config.local.json --sound
-```
-
-The preflight checks files/configuration/packages, not physical operation. Separate
-forward IR sensors are optional; an empty `ir_pins` mapping reports no separate IR
-obstacle protection. It does not disable configured TCRT cliff inputs.
-
-Open `http://localhost:8000`. Hardware mode shows the simplified panel. Confirm
-healthy readings, explicitly reset safety, then briefly hold forward/reverse.
-Release to stop; check wheel direction, power adjustment, and every cliff/fault
-input. If necessary adjust channel-side mapping and inversion with power removed.
-No following or automatic facing is enabled by this profile. Only one controller
-may own the robot. Keep an accessible motor-power cutoff.
-
-The ultrasonic adapter allows at least 60 ms between triggers and uses bounded
-edge capture in a separate range worker. Its nominal sound speed is 343 m/s;
-temperature, target geometry, electrical noise and Linux GPIO timing affect
-accuracy. Verify actual readings and safety margins on the Pi under camera load.
+Software tests and configuration flags do not establish electrical compatibility,
+actual turn angles, detection accuracy, motor current or stopping distance. Measure
+those on the assembled robot before representing them as final-report results.

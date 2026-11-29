@@ -2,11 +2,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from attention import AttentionCoach
-from camera import Person
-from config import Config
-from main import Application
-from motors import STOP
+from deskbuddy.attention import AttentionCoach
+from deskbuddy.camera import Person
+from deskbuddy.config import Config
+from deskbuddy.main import Application
+from deskbuddy.motors import STOP
 
 
 class AttentionTests(unittest.TestCase):

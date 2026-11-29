@@ -2,7 +2,7 @@
 
 Step-by-step testing walkthrough: [SETUP_STEPS.md](SETUP_STEPS.md).
 
-This is the integrated build: the hardware code from `testing_Nov_23rd/test_ev.py` (tested on
+This is the integrated build: the hardware code from `scripts/hardware/diagnostics.py` (tested on
 the robot) running inside the app's state machine, web app and cat display.
 
 ## Run it
@@ -24,7 +24,7 @@ Safer ways to try things:
 | `python3 web_app.py --live-camera --config config.deskbuddy.json --display` | camera only, motors simulated |
 | `python3 web_app.py --hardware --config config.deskbuddy.json --display --sound` | everything |
 
-**Autostart on boot** (optional): `mkdir -p ~/.config/autostart && cp systemd/deskbuddy.desktop ~/.config/autostart/`.
+**Autostart on boot** (optional): `mkdir -p ~/.config/autostart && cp deploy/autostart/deskbuddy.desktop ~/.config/autostart/`.
 Log goes to `~/deskbuddy.log`. Delete the file from `~/.config/autostart` to turn it off.
 
 ## Use cases
@@ -44,7 +44,7 @@ Taps are ignored while the speaker plays or the wheels move, because both shake 
 
 ## Movement and safety
 
-* **Follow person** (Robot tab) turns on the `test_ev.py` follow behaviour: search in small
+* **Follow person** (Robot tab) turns on the `scripts/hardware/diagnostics.py` follow behaviour: search in small
   turning steps, curve toward the person, stop at `follow_target_m` (25 cm) or when a face
   fills the frame, re-face if they move. It parks during focus and while sleeping.
   `follow_enabled: true` in the config turns it on at startup.
@@ -55,15 +55,15 @@ Taps are ignored while the speaker plays or the wheels move, because both shake 
 * **Cliffs are directional** (`cliff_mode: directional`): a front edge blocks any forward wheel
   motion and brakes immediately (GPIO callback); a back edge blocks reversing. Edges front
   **and** back = robot lifted → stop. After a front edge, following backs off once and
-  afterwards only turns to face you, like `test_ev.py`.
+  afterwards only turns to face you, like `scripts/hardware/diagnostics.py`.
 * `auto_rearm: true`: sensor/camera hiccups stop the wheels and then clear automatically.
   **Stop robot** (web) is latched until **Reset safety**.
 
 ## First-run checklist on the robot
 
-1. **Steering direction**: `python3 testing_Nov_23rd/test_ev.py steer` prints
+1. **Steering direction**: `python3 scripts/hardware/diagnostics.py steer` prints
    `TURN_INVERT = True/False`. Copy it into `turn_invert` in `config.deskbuddy.json`.
-2. **Straight driving**: trims are `left_trim` / `right_trim` (from `test_ev.py`: 1.0 / 0.74).
+2. **Straight driving**: trims are `left_trim` / `right_trim` (from `scripts/hardware/diagnostics.py`: 1.0 / 0.74).
 3. **Cliff sensors**: the web Robot tab shows each sensor. On the first integration check
    `front_right` read *edge* while the others read table: check its height/angle.
 4. **Display orientation**: the screen is vertical and faces the user directly. Keep
@@ -74,10 +74,10 @@ Taps are ignored while the speaker plays or the wheels move, because both shake 
 
 | File | Purpose |
 |---|---|
-| `hardware.py` | L298N trimmed driver (min duty, kick, brake), HC-SR04, MPU6050 taps, YuNet camera tracker, all from `test_ev.py` |
-| `follow.py` | `run_follow` rewritten as a non-blocking step (missions: follow / come / wiggle) |
-| `cat_effects.py` | Per-use-case animations drawn around the sprite cat |
-| `cat_sounds.py` | `test_sounds.py` synthesizer (real recordings: `assets/cat_sounds/<name>.wav`) |
-| `config.deskbuddy.json` | Pins from the pin sheet + tuning from `test_ev.py` |
+| `deskbuddy/hardware.py` | L298N trimmed driver (min duty, kick, brake), HC-SR04, MPU6050 taps, YuNet camera tracker, all from `scripts/hardware/diagnostics.py` |
+| `deskbuddy/follow.py` | `run_follow` rewritten as a non-blocking step (missions: follow / come / wiggle) |
+| `deskbuddy/cat_effects.py` | Per-use-case animations drawn around the sprite cat |
+| `deskbuddy/cat_sounds.py` | Shared cat-sound synthesizer (real recordings: `assets/cat_sounds/<name>.wav`) |
+| `config.deskbuddy.json` | Pins from the pin sheet + tuning from `scripts/hardware/diagnostics.py` |
 | `tests/test_deskbuddy.py` | Use cases, follower, directional cliffs, adapters |
-| `scripts/start_deskbuddy.sh`, `systemd/deskbuddy.desktop` | Launcher and optional autostart |
+| `scripts/start_deskbuddy.sh`, `deploy/autostart/deskbuddy.desktop` | Launcher and optional autostart |

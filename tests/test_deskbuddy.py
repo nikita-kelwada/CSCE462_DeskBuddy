@@ -5,13 +5,13 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from behaviors import Companion, State
-from camera import Person
-from config import Config, load_config
-from follow import Follower, PEEK, SEARCH_LOOKS
-from motors import MockMotorDriver, MotorController, Motion, STOP
-from safety import SafetyMonitor
-from sensors import SensorReading
+from deskbuddy.behaviors import Companion, State
+from deskbuddy.camera import Person
+from deskbuddy.config import Config, load_config
+from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS
+from deskbuddy.motors import MockMotorDriver, MotorController, Motion, STOP
+from deskbuddy.safety import SafetyMonitor
+from deskbuddy.sensors import SensorReading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -349,7 +349,7 @@ class DirectionalCliffTests(unittest.TestCase):
 
 class ApplicationTests(unittest.TestCase):
     def setUp(self):
-        from main import Application
+        from deskbuddy.main import Application
         self.app = Application(Config(safe_settle=.02, focus_seconds=.2, break_seconds=5,
                                       celebration_seconds=.1, presence_range_m=.8), headless=True, mute=True)
         self.app.start()
@@ -472,7 +472,7 @@ class HardwareAdapterTests(unittest.TestCase):
         devices, gpio = self.fake_gpio()
         clock = [0.0]
         with patch.dict('sys.modules', {'gpiozero': gpio}):
-            from hardware import TrimmedL298NDriver
+            from deskbuddy.hardware import TrimmedL298NDriver
             c = load_config(ROOT / 'config.deskbuddy.json')
             d = TrimmedL298NDriver(c, clock=lambda: clock[0])
         en, in1, in2, in3, in4 = devices
@@ -500,7 +500,7 @@ class HardwareAdapterTests(unittest.TestCase):
         self.assertAlmostEqual(in3.value, .5)                      # ...and so is the turn: no right trim
 
     def test_tap_detector_groups_short_spikes(self):
-        from hardware import TapDetector
+        from deskbuddy.hardware import TapDetector
         clock = [10.0]
         accel = [[0, 0, 1]]
 
@@ -549,9 +549,9 @@ class EffectsRenderTests(unittest.TestCase):
         import pygame
         pygame.display.init()
         pygame.font.init()
-        from catmega_character import CatMegaCharacter
+        from deskbuddy.catmega_character import CatMegaCharacter
         c = Config()
-        cat = CatMegaCharacter(c, ROOT / 'CatMegaFree')
+        cat = CatMegaCharacter(c, ROOT / 'assets/cats')
         surface = pygame.Surface((480,320))
         pet = Companion(c,0)
         try:
@@ -575,9 +575,9 @@ class EffectsRenderTests(unittest.TestCase):
         import pygame
         pygame.display.init()
         pygame.font.init()
-        from catmega_character import CatMegaCharacter
+        from deskbuddy.catmega_character import CatMegaCharacter
         c = Config()
-        cat = CatMegaCharacter(c, ROOT / 'CatMegaFree')
+        cat = CatMegaCharacter(c, ROOT / 'assets/cats')
         surface = pygame.Surface((480, 320))
         pet = Companion(c, 0)
         for i, state in enumerate(State):
@@ -596,7 +596,7 @@ class AutonomousPhoneTests(unittest.TestCase):
     """--host lan: any of the Pi's addresses, saved pairings, follow remembered, 4-tap hint."""
     def test_lan_hosts_sessions_follow_and_hint(self):
         import tempfile
-        from web_app import Dashboard, Handler, Server
+        from deskbuddy.web_app import Dashboard, Handler, Server
         with tempfile.TemporaryDirectory() as temp:
             db = Path(temp) / 'robot.sqlite3'
             d = Dashboard(Config(), db)

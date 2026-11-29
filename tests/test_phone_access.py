@@ -5,8 +5,8 @@ import time
 import unittest
 from email.message import Message
 
-from config import Config
-from web_app import Dashboard, Handler, Server
+from deskbuddy.config import Config
+from deskbuddy.web_app import Dashboard, Handler, Server
 
 
 class PhoneAccessTests(unittest.TestCase):

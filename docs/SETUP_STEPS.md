@@ -45,16 +45,11 @@ On the Pi itself you can always use **http://localhost:8000** in Chromium (no co
 
 ## 1. One-time: screen orientation
 
-The robot screen (DSI, 720×1280) is portrait by default. It has been set to landscape and
-saved in `~/.config/kanshi/config` (`transform 90`). If it is upside down, change it to 270:
-
-```sh
-WAYLAND_DISPLAY=wayland-0 wlr-randr --output DSI-1 --transform 270     # now
-sed -i 's/transform 90/transform 270/' ~/.config/kanshi/config          # after reboots
-```
-
-This rotates the desktop. Mirroring/flipping the **cat** for the acrylic is done in the app instead
-(step 5).
+The final screen connects through HDMI and faces the user directly. Use the Pi's
+display settings to select the correct orientation for that monitor. Keep
+`mirror: false` in the controller profile; use `rotate_180` only if the screen is
+mounted upside down. Screen model, resolution and power source must be recorded
+from the actual build rather than copied from the earlier DSI prototype.
 
 ---
 
@@ -110,7 +105,7 @@ If all of this works, the software is fine. **Ctrl+C** to stop.
 python3 web_app.py --live-camera --config config.deskbuddy.json --display --sound --host lan
 ```
 
-Nothing else may be using the camera (old `test_ev.py`, `rpicam-hello`, a second copy of the app).
+Nothing else may be using the camera (old `scripts/hardware/diagnostics.py`, `rpicam-hello`, a second copy of the app).
 
 * Sit in front of the robot: **Sensor readings → person** turns on within a second or two and the
   cat greets you.
@@ -127,18 +122,18 @@ so it tells you whether the wiring is still fine. Stop DeskBuddy first (Ctrl+C, 
 `pkill -f web_app.py` if it autostarted).
 
 ```sh
-cd testing_Nov_23rd
-python3 test_ev.py check       # one-shot PASS/FAIL: sensors, IMU, camera, power
-python3 test_ev.py watch       # live cliff + distance values (Ctrl+C to stop)
-python3 test_ev.py tap         # 2 taps = meow, 3 = purr
-python3 test_ev.py steer       # robot ON the desk, small turns: prints TURN_INVERT = True/False
-cd ..
+cd scripts/hardware
+python3 diagnostics.py check       # one-shot PASS/FAIL: sensors, IMU, camera, power
+python3 diagnostics.py watch       # live cliff + distance values (Ctrl+C to stop)
+python3 diagnostics.py tap         # 2 taps = meow, 3 = purr
+python3 diagnostics.py steer       # robot ON the desk, small turns: prints TURN_INVERT = True/False
+cd ../..
 ```
 
 * In `watch`, all four cliff sensors should say *table* on the desk. (The first integration check
   showed **front_right** as *edge*: check its height and angle.)
 * Put the `steer` result in `config.deskbuddy.json`: `"turn_invert": true` or `false`.
-* Drifts when driving straight: adjust `"right_trim"` / `"left_trim"` (`test_ev.py straight` helps).
+* Drifts when driving straight: adjust `"right_trim"` / `"left_trim"` (`python3 scripts/hardware/diagnostics.py straight` helps).
 
 ---
 
@@ -175,13 +170,13 @@ Connect your phone (section 0), then in order:
 Once section 5 works:
 
 ```sh
-mkdir -p ~/.config/autostart && cp systemd/deskbuddy.desktop ~/.config/autostart/
+mkdir -p ~/.config/autostart && cp deploy/autostart/deskbuddy.desktop ~/.config/autostart/
 ```
 
 The Pi logs into its desktop automatically, so after every boot DeskBuddy starts ~5 s later in
 full robot mode: cat fullscreen, sensors running, waiting for your phone. Put the robot somewhere
 safe before rebooting. From then on everything is done from the phone (focus sessions, Follow
-person, volume, mirror...); **Follow person** is remembered between boots.
+person and volume); **Follow person** is remembered between boots.
 
 * Log: `~/deskbuddy.log` (the pairing code is in there too).
 * Turn autostart off: `rm ~/.config/autostart/deskbuddy.desktop`.
@@ -204,7 +199,7 @@ its address, open that on the phone.
 | The robot doesn't react to anything | `--demo` is simulation only. Use `scripts/start_deskbuddy.sh` for the real robot |
 | Phone can't open the page | `--host lan` in the command? `http://`, not `https://`? Same Wi-Fi? Apartment/campus Wi-Fi may block it: use your phone's hotspot. Tap the robot 4 times for its current address |
 | "Address already in use" | Another copy is running (maybe the autostarted one): `pkill -f web_app.py` |
-| "Camera is busy" | Another program has the camera: `pkill -f web_app.py`, `pkill -f test_ev.py` |
+| "Camera is busy" | Another program has the camera: `pkill -f web_app.py`, `pkill -f diagnostics.py` |
 | Screen is portrait / upside down | Section 1 |
 | Cat or text backwards on the screen | Use `mirror: false` for the direct-facing display; check `rotate_180` in the configuration |
 | Wheels won't move | Read the reason on the Robot tab. A cliff on *edge* blocks that direction; **Stop robot** needs **Reset safety** |
@@ -214,4 +209,4 @@ its address, open that on the phone.
 | No sound | `--sound` in the command? Settings → volume; `audio_device` (3.5 mm jack = `plughw:CARD=Headphones,DEV=0`) |
 | Anything else | Read the terminal (or `~/deskbuddy.log`): every state change, sound and safety stop is logged |
 
-Automated tests (no hardware needed): `python3 -m unittest discover -s tests` (141 tests).
+Automated tests (no hardware needed): `python3 -m unittest discover -s tests` (simulation and mocked hardware).

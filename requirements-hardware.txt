@@ -1,7 +1,9 @@
 -r requirements.txt
 # Prefer Raspberry Pi OS apt packages for OpenCV / GPIO / Picamera2 (README).
 gpiozero>=2,<3
-# L298N shared-enable and HC-SR04 use GPIO Zero; no ToF/I2C package required.
+# MPU6050 tap detection uses I2C through smbus2.
+smbus2>=0.4,<1
+# L298N and HC-SR04 use GPIO Zero; no separate ToF package required.
 opencv-python-headless==4.11.0.86
 # Only install model-specific packages AFTER confirming your sensor.
 # VL53L0X opt-in: adafruit-circuitpython-vl53l0x (also requires Blinka)

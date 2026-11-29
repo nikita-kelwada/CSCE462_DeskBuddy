@@ -8,8 +8,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import Config
-from web_app import Dashboard
+from deskbuddy.config import Config
+from deskbuddy.web_app import Dashboard
 
 
 def main():
@@ -41,7 +41,7 @@ def main():
         d.command('/api/robot', {'action':'reset'})
     try:
         with tempfile.TemporaryDirectory(prefix='robot-demo-') as temp:
-            d=Dashboard(Config(focus_seconds=2,break_seconds=.5,greeting_seconds=.1,celebration_seconds=.1,
+            d=Dashboard(Config(focus_seconds=2,break_seconds=1,greeting_seconds=.1,celebration_seconds=.1,
                                safe_settle=.04,attention_grace_seconds=.25,attention_nudge_seconds=.6,
                                autonomy_enabled=True,auto_turn_seconds=.3,auto_turn_cooldown=.1), Path(temp)/'demo.sqlite3')
             d.start()
@@ -72,9 +72,13 @@ def main():
                 reset()
                 passed(f'{name} stops/latches; clearing alone does not resume')
             d.command('/api/timer',{'action':'reset'})
+            previous_event = d.app.event_id
             d.command('/api/robot',{'action':'physical_tap'})
-            wait(lambda s:s['state']=='focus','physical tap starts focus')
-            passed('Mock physical button starts a Pomodoro through the sensor path')
+            wait(lambda s:any(e['id']>previous_event and e['kind']=='reaction' for e in s['events']),
+                 'physical tap reaction')
+            passed('Mock physical tap reaches the companion through the sensor path')
+            d.command('/api/timer',{'action':'start'})
+            wait(lambda s:s['state']=='focus','focus starts through app')
             d.app.camera.set(face_visible=False,x=.7)
             wait(lambda s:s['attention']['nudges']>=1 and s['autonomy']['active'],'attention cue')
             wait(lambda s:abs(s['robot']['left'])>0,'physical check-in turn')
@@ -87,7 +91,7 @@ def main():
             wait(lambda s:len(s['sessions'])==1 and s['state']=='break','recorded focus completion')
             wait(lambda s:s['state']=='idle','break/celebration completion')
             assert len(snapshot()['sessions'])==1
-            passed('Focus → recorded session → break → celebration → idle, counted once')
+            passed('Focus → recorded session → celebration → break → idle, counted once')
             d.command('/api/timer',{'action':'start'})
             d.command('/api/timer',{'action':'pause'})
             d.close();d=None

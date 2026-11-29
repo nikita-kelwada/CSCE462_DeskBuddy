@@ -1,0 +1,574 @@
+"""Real-robot adapters ported from scripts/hardware/diagnostics.py, where they were tuned on DeskBuddy.
+
+Only imported in hardware / live-camera mode, so simulation needs no GPIO, I2C or OpenCV.
+
+  TrimmedL298NDriver  L298N with ENA+ENB joined; PWM on the IN pins so each wheel can be
+                      trimmed, minimum duty so slow commands don't stall, kick-start, active brake.
+  GpiozeroRange       HC-SR04 through gpiozero.DistanceSensor (Echo via 1k/2k divider).
+  MPUTapSource        MPU6050 tap detector in its own fast thread; reports tap GROUPS (1, 2, 3...).
+  NanoDetPerson       NanoDet-Plus (OpenCV Zoo) whole-body person detector: finds you whether or
+                      not your face is visible (looking down at the desk, turned away).
+  YuNetTracker        Pi camera + PersonDetector (vision_backend 'person': NanoDet, YuNet face as a
+                      close-up fallback; 'yunet': YuNet + Haar fallbacks) with confirm/hold
+                      smoothing. Same interface as camera.PersonTracker.
+"""
+from collections import deque
+import logging
+import math
+import os
+from pathlib import Path
+import threading
+import time
+import warnings
+
+from .camera import Person
+from .motors import STOP
+
+log = logging.getLogger(__name__)
+from .paths import ROOT
+
+
+# ---------------------------------------------------------------- motors
+class TrimmedL298NDriver:
+    """Write a Motion (left/right in -1..1). Zero on both wheels = brake, then coast."""
+    BRAKE_HOLD = 0.3  # s of active braking after motion stops, then coast (no holding current)
+
+    def __init__(self, config, *, clock=time.monotonic):
+        from gpiozero import PWMOutputDevice
+        self.config, self.clock = config, clock
+        self.en = None
+        self.left = self.right = ()
+        self.signs = (-1 if config.invert_left else 1, -1 if config.invert_right else 1)
+        self.trims = (config.left_trim, config.right_trim)
+        self.previous = [0.0, 0.0]
+        self.kick_until = [0.0, 0.0]
+        self.brake_until = 0.0
+        self.lock = threading.Lock()
+        try:
+            self.en = PWMOutputDevice(config.motor_enable_pin, frequency=1000)
+            self.left = tuple(PWMOutputDevice(pin, frequency=500) for pin in config.left_pins)
+            self.right = tuple(PWMOutputDevice(pin, frequency=500) for pin in config.right_pins)
+            self.write(STOP)
+        except BaseException:
+            self.close()
+            raise
+
+    def _power(self, index, value, now, trim):
+        previous = self.previous[index]
+        if previous == 0 or (previous > 0) != (value > 0):
+            self.kick_until[index] = now + self.config.kick_seconds
+        if now < self.kick_until[index]:
+            return trim                                   # full power (trimmed) to break friction
+        power = min(1.0, abs(value)) * trim
+        return min(1.0, max(self.config.min_duty, power))  # below min_duty the motor just hums
+
+    def write(self, motion):
+        now = self.clock()
+        with self.lock:
+            values = (motion.left * self.signs[0], motion.right * self.signs[1])
+            if values == (0.0, 0.0):
+                if self.previous != [0.0, 0.0]:
+                    self.brake_until = now + self.BRAKE_HOLD
+                braking = now < self.brake_until
+                for pin in (*self.left, *self.right):
+                    pin.value = 1.0 if braking else 0.0   # both inputs high + enable = short brake
+                if self.en is not None:
+                    self.en.value = 1.0 if braking else 0.0
+            else:
+                # Trims only matter for driving straight. Turning in place (wheels in opposite
+                # directions) takes the most torque, so both wheels get full power: on the weak
+                # 5 V motor supply, trimmed pivots just hummed without rotating the robot.
+                pivot = values[0] * values[1] < 0
+                for index, (pins, value) in enumerate(zip((self.left, self.right), values)):
+                    trim = 1.0 if pivot else self.trims[index]
+                    power = 0.0 if value == 0 else self._power(index, value, now, trim)
+                    pins[0].value = power if value > 0 else 0.0
+                    pins[1].value = power if value < 0 else 0.0
+                self.en.value = 1.0
+            self.previous = list(values)
+
+    def close(self):
+        error = None
+        for device in (*self.left, *self.right, self.en):
+            if device is None:
+                continue
+            try:
+                device.value = 0
+                device.close()
+            except Exception as exc:
+                error = exc
+        if error is not None:
+            raise error
+
+
+# ---------------------------------------------------------------- range
+class GpiozeroRange:
+    """HC-SR04 exactly as diagnostics.py used it. No echo = nothing in range = max distance."""
+    def __init__(self, config):
+        from gpiozero import DistanceSensor
+        warnings.filterwarnings('ignore', message='no echo received')
+        self.config = config
+        self.device = DistanceSensor(echo=config.ultrasonic_echo_pin, trigger=config.ultrasonic_trigger_pin,
+                                     max_distance=config.max_range_m)
+
+    def read_m(self):
+        distance = self.device.distance
+        if distance is None or not math.isfinite(distance):
+            return None
+        # Touching the sensor reads ~0: report the minimum (= "too close") rather than invalid.
+        return min(self.config.max_range_m, max(self.config.min_range_m, distance))
+
+    def close(self):
+        self.device.close()
+
+
+# ---------------------------------------------------------------- taps
+class TapDetector:
+    """Counts taps from the MPU6050 (diagnostics.py). A tap is a SHORT spike away from a slowly
+    following baseline; sustained deviations (driving, tilting, rocking) become the new baseline."""
+    DEBOUNCE = 0.12   # s ignored after a tap (the frame keeps ringing)
+    WINDOW = 0.5      # s: taps closer than this are one group
+    MAX_LEN = 0.12    # s: longer spikes are movement, not taps
+    NOISE_MULT = 3.0  # threshold >= this x the background shaking measured at calibration
+
+    def __init__(self, bus, config, *, clock=time.monotonic):
+        self.bus, self.config, self.clock = bus, config, clock
+        self.address = config.mpu_address
+        bus.write_byte_data(self.address, 0x6B, 0x00)   # wake up
+        bus.write_byte_data(self.address, 0x1A, 0x00)   # low-pass filter off: sharp spikes survive
+        bus.write_byte_data(self.address, 0x1C, 0x08)   # +-4 g so hard taps don't clip
+        self.base = None
+        self.count = 0
+        self.last_tap = 0.0
+        self.mute_until = 0.0
+        self.spike_start = None
+        self.threshold = config.tap_threshold
+        self.noise = 0.0
+
+    def accel(self):
+        d = self.bus.read_i2c_block_data(self.address, 0x3B, 6)
+        out = []
+        for i in (0, 2, 4):
+            v = (d[i] << 8) | d[i + 1]
+            out.append((v - 65536 if v > 32767 else v) / 8192.0)   # 8192 LSB/g at +-4 g
+        return out
+
+    def calibrate(self, seconds=1.0):
+        # Readings right after wake-up are garbage (e.g. all zeros = "1 g of shaking"),
+        # which would push the threshold to its maximum. Let the chip settle first.
+        time.sleep(0.1)
+        for _ in range(20):
+            self.accel()
+            time.sleep(0.002)
+        samples = []
+        end = self.clock() + seconds
+        while self.clock() < end:
+            samples.append(self.accel())
+            time.sleep(0.002)
+        n = len(samples)
+        self.base = [sum(s[k] for s in samples) / n for k in range(3)]
+        self.noise = max(sum((x - b) ** 2 for x, b in zip(s, self.base)) ** 0.5 for s in samples)
+        self.threshold = min(self.config.tap_max_threshold,
+                             max(self.config.tap_threshold, self.noise * self.NOISE_MULT))
+        self.count, self.spike_start = 0, None
+        return self.noise, self.threshold
+
+    def mute(self, seconds):
+        self.mute_until = max(self.mute_until, self.clock() + seconds)
+
+    def update(self):
+        """Returns (tapped_now, finished_group_size); the group size is 0 until a group ends."""
+        now = self.clock()
+        a = self.accel()
+        if self.base is None:
+            self.base = a
+        dev = sum((x - b) ** 2 for x, b in zip(a, self.base)) ** 0.5
+        tapped = False
+        if dev > self.threshold:
+            if self.spike_start is None:
+                self.spike_start = now
+            elif now - self.spike_start > self.MAX_LEN:
+                self.base = a                  # moved/tilted/settled: new resting position
+                self.spike_start = None
+        else:
+            if self.spike_start is not None:
+                short = now - self.spike_start <= self.MAX_LEN
+                self.spike_start = None
+                if short and now - self.last_tap > self.DEBOUNCE and now > self.mute_until:
+                    self.count += 1
+                    self.last_tap = now
+                    tapped = True
+            self.base = [b + 0.02 * (x - b) for x, b in zip(a, self.base)]
+        if self.count and now - self.last_tap > self.WINDOW:
+            n, self.count = self.count, 0
+            return tapped, n
+        return tapped, 0
+
+
+class MPUTapSource:
+    """Polls the MPU6050 ~400x/s in its own thread. mute_check() -> True while the robot's own
+    speaker or wheels would shake the frame (those vibrations must not count as taps)."""
+    def __init__(self, config, *, bus_number=1):
+        from smbus2 import SMBus
+        self.config = config
+        self.bus = SMBus(bus_number)
+        try:
+            self.detector = TapDetector(self.bus, config)
+        except BaseException:
+            self.bus.close()
+            raise
+        self.groups = deque(maxlen=8)
+        self.lock = threading.Lock()
+        self.mute_check = None
+        self.ready = False
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name='taps', daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        try:
+            noise, threshold = self.detector.calibrate()
+            log.info('Tap sensor: background %.3f g -> threshold %.2f g', noise, threshold)
+            self.ready = True
+            while not self.stop_event.is_set():
+                try:
+                    if self.mute_check is not None and self.mute_check():
+                        self.detector.mute(0.5)
+                    _, n = self.detector.update()
+                    if n:
+                        with self.lock:
+                            self.groups.append(n)
+                except OSError:
+                    log.warning('MPU6050 read failed; retrying', exc_info=True)
+                    self.stop_event.wait(0.5)
+                self.stop_event.wait(0.002)
+        except Exception:
+            log.exception('Tap sensor stopped')
+
+    def pop_groups(self):
+        with self.lock:
+            groups = list(self.groups)
+            self.groups.clear()
+        return groups
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=1)
+        self.bus.close()
+
+
+# ---------------------------------------------------------------- vision
+class PiCamera:
+    """Picamera2 (Camera Module 3, full-sensor binned mode = widest view), USB fallback."""
+    def __init__(self, config):
+        import cv2
+        self.cv2, self.config = cv2, config
+        self.size = (config.camera_width, config.camera_height)
+        self.picam = self.cap = None
+        try:
+            from picamera2 import Picamera2
+            self.picam = Picamera2()
+            try:
+                cfg = self.picam.create_preview_configuration(
+                    main={'size': self.size, 'format': 'RGB888'}, sensor={'output_size': (2304, 1296)})
+            except Exception:
+                cfg = self.picam.create_preview_configuration(main={'size': self.size, 'format': 'RGB888'})
+            self.picam.configure(cfg)
+            self.picam.start()
+            for controls in ({'AfMode': 2}, {'ExposureValue': float(config.camera_exposure_ev)}):
+                try:
+                    self.picam.set_controls(controls)
+                except Exception:
+                    pass
+            time.sleep(0.5)
+        except Exception as exc:
+            if self.picam is not None:
+                try:
+                    self.picam.close()
+                except Exception:
+                    pass
+            if 'busy' in f'{exc} {exc.__cause__ or ""}'.lower():
+                raise RuntimeError('Camera is busy: stop the other program using it '
+                                   '(old diagnostics.py / rpicam-hello / second controller)') from None
+            log.warning('Picamera2 unavailable (%s); trying USB camera', exc)
+            self.picam = None
+            self.cap = cv2.VideoCapture(config.camera_index)
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
+            if not self.cap.isOpened():
+                raise RuntimeError('No camera found')
+
+    def frame(self):
+        if self.picam is not None:
+            frame = self.picam.capture_array()
+        else:
+            ok, frame = self.cap.read()
+            if not ok:
+                return None
+            frame = self.cv2.resize(frame, self.size)
+        if self.config.camera_rotate_180:
+            frame = self.cv2.rotate(frame, self.cv2.ROTATE_180)
+        if self.config.camera_flip:
+            frame = self.cv2.flip(frame, 1)
+        return frame
+
+    def close(self):
+        if self.picam is not None:
+            self.picam.stop()
+            self.picam.close()
+        if self.cap is not None:
+            self.cap.release()
+
+
+class NanoDetPerson:
+    """NanoDet-Plus-m 416x416 (OpenCV Zoo, Apache-2.0) through cv2.dnn, COCO class 0 = person only.
+
+    detect(frame) -> list of (x, y, w, h, score) in frame pixels, biggest-first. About 0.35 s per
+    frame on a warm Pi 4 (the model input is fixed at 416x416, so it can't be shrunk)."""
+    STRIDES, SIZE, REG_MAX = (8, 16, 32, 64), 416, 7
+
+    def __init__(self, path, threshold=0.4):
+        import cv2
+        import numpy as np
+        self.cv2, self.np = cv2, np
+        self.net = cv2.dnn.readNet(str(path))
+        self.threshold = threshold
+        self.mean = np.array([103.53, 116.28, 123.675], np.float32)
+        self.std = np.array([57.375, 57.12, 58.395], np.float32)
+        self.project = np.arange(self.REG_MAX + 1, dtype=np.float32)
+        self.anchors = []
+        for s in self.STRIDES:
+            n = self.SIZE // s
+            xv, yv = np.meshgrid(np.arange(n) * s, np.arange(n) * s)
+            self.anchors.append(np.column_stack((xv.ravel() + 0.5 * (s - 1), yv.ravel() + 0.5 * (s - 1))))
+
+    def detect(self, frame):
+        cv2, np = self.cv2, self.np
+        h, w = frame.shape[:2]
+        scale = self.SIZE / max(h, w)                # letterbox: keep the aspect ratio, pad bottom/right
+        nh, nw = int(round(h * scale)), int(round(w * scale))
+        canvas = np.zeros((self.SIZE, self.SIZE, 3), np.float32)
+        canvas[:nh, :nw] = cv2.resize(frame, (nw, nh))
+        self.net.setInput(cv2.dnn.blobFromImage((canvas - self.mean) / self.std))
+        outs = self.net.forward(self.net.getUnconnectedOutLayersNames())
+        boxes, scores = [], []
+        for stride, cls, reg, anchors in zip(self.STRIDES, outs[::2], outs[1::2], self.anchors):
+            person = cls.reshape(-1, cls.shape[-1])[:, 0]
+            keep = person > self.threshold
+            if not keep.any():
+                continue
+            reg = reg.reshape(-1, 4, self.REG_MAX + 1)[keep]
+            e = np.exp(reg - reg.max(axis=2, keepdims=True))
+            d = (e / e.sum(axis=2, keepdims=True)) @ self.project * stride
+            a = anchors[keep]
+            x1, y1 = a[:, 0] - d[:, 0], a[:, 1] - d[:, 1]
+            boxes += np.column_stack((x1, y1, a[:, 0] + d[:, 2] - x1, a[:, 1] + d[:, 3] - y1)).tolist()
+            scores += person[keep].tolist()
+        if not boxes:
+            return []
+        found = []
+        for i in np.array(cv2.dnn.NMSBoxes(boxes, scores, self.threshold, 0.6)).ravel():
+            x, y, bw, bh = (max(0.0, v / scale) for v in boxes[i])
+            found.append((int(x), int(y), int(min(bw, w - x)), int(min(bh, h - y)), float(scores[i])))
+        return sorted(found, key=lambda b: b[2] * b[3], reverse=True)
+
+
+class PersonDetector:
+    """vision_backend 'person': NanoDet whole-body person first, YuNet face (half resolution, cheap)
+    only when no body is found, e.g. right up close with the body cut off. No Haar.
+    vision_backend 'yunet': YuNet face DNN first, then Haar side-face and upper-body (diagnostics.py)."""
+    def __init__(self, config):
+        import cv2
+        self.cv2 = cv2
+        cv2.setNumThreads(2)                    # leave cores free for motor PWM / sensor threads
+        self.retry = True                       # contrast-boosted second pass (only while still)
+        self.yunet = None
+        self.person = None
+        self.face_seen = False                  # 'person' backend: a face was found in the last frame
+        if config.vision_backend == 'person':
+            path = Path(config.person_model)
+            path = path if path.is_absolute() else ROOT / path
+            if not path.is_file():
+                raise RuntimeError(f'Person model {path} not found')
+            self.person = NanoDetPerson(path, config.person_score)
+        model = Path(config.yunet_model)
+        model = model if model.is_absolute() else ROOT / model
+        if model.is_file() and hasattr(cv2, 'FaceDetectorYN'):
+            try:
+                self.yunet = cv2.FaceDetectorYN.create(str(model), '', (config.camera_width, config.camera_height),
+                                                       config.yunet_score, 0.3, 50)
+            except Exception:
+                log.warning('YuNet failed to load; using Haar cascades', exc_info=True)
+        else:
+            log.warning('YuNet model %s not available; using Haar cascades', model)
+        self.clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+        if self.person is not None:
+            if self.yunet is None:
+                log.warning('YuNet unavailable: person detector only (no close-up face fallback)')
+            self.face = self.profile = self.upper = None
+            return
+        self.face = self._load('haarcascade_frontalface_default.xml')
+        self.profile = self._load('haarcascade_profileface.xml')
+        self.upper = self._load('haarcascade_upperbody.xml')
+        if self.yunet is None and self.face is None and self.upper is None:
+            raise RuntimeError('No face detector available: sudo apt install opencv-data')
+
+    def _load(self, name):
+        dirs = [self.cv2.data.haarcascades] if hasattr(self.cv2, 'data') else []
+        dirs += ['/usr/share/opencv4/haarcascades', '/usr/share/opencv/haarcascades']
+        for folder in dirs:
+            path = os.path.join(folder, name)
+            if os.path.exists(path):
+                cascade = self.cv2.CascadeClassifier(path)
+                if not cascade.empty():
+                    return cascade
+        return None
+
+    def boost(self, frame):
+        cv2 = self.cv2
+        l, a, b = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2LAB))
+        return cv2.cvtColor(cv2.merge((self.clahe.apply(l), a, b)), cv2.COLOR_LAB2BGR)
+
+    def detect(self, frame):
+        """(x, y, w, h, kind) of the biggest person, kind in person/face/side/body; or None."""
+        cv2 = self.cv2
+        if self.person is not None:
+            face = None
+            if self.yunet is not None:
+                # YuNet at half size (~40 ms) every frame: the attention check-ins need a face
+                # signal, and it is the fallback when you're so close the body is cut off.
+                h, w = frame.shape[:2]
+                self.yunet.setInputSize((w // 2, h // 2))
+                _, faces = self.yunet.detect(cv2.resize(frame, (w // 2, h // 2)))
+                if faces is not None and len(faces):
+                    x, y, fw, fh = (2 * v for v in max(faces, key=lambda f: f[2] * f[3])[:4])
+                    face = int(x), int(y), int(fw), int(fh), 'face'
+            self.face_seen = face is not None
+            people = self.person.detect(frame)
+            if people:
+                return (*people[0][:4], 'person')
+            return face
+        if self.yunet is not None:
+            h, w = frame.shape[:2]
+            self.yunet.setInputSize((w, h))
+            for image in ([frame, self.boost(frame)] if self.retry else [frame]):
+                _, faces = self.yunet.detect(image)
+                if faces is not None and len(faces):
+                    x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])[:4]
+                    return int(x), int(y), int(fw), int(fh), 'face'
+        # Haar fallbacks at half resolution (measured on the Pi 4: the full-size mirrored
+        # profile pass alone took ~0.6 s/frame). Boxes are scaled back to full size.
+        gray = self.clahe.apply(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        gray = cv2.resize(gray, (gray.shape[1] // 2, gray.shape[0] // 2))
+
+        def biggest(boxes):
+            return [2 * int(v) for v in max(boxes, key=lambda b: b[2] * b[3])]
+        if self.yunet is None and self.face is not None:
+            boxes = self.face.detectMultiScale(gray, scaleFactor=1.10, minNeighbors=4, minSize=(12, 12))
+            if len(boxes):
+                return (*biggest(boxes), 'face')
+        if self.profile is not None:
+            # The profile cascade knows one side only: alternate the mirrored pass per frame.
+            self.flip_next = not getattr(self, 'flip_next', False)
+            g = cv2.flip(gray, 1) if self.flip_next else gray
+            boxes = self.profile.detectMultiScale(g, scaleFactor=1.10, minNeighbors=4, minSize=(12, 12))
+            if len(boxes):
+                x, y, w, h = biggest(boxes)
+                return (2 * gray.shape[1] - x - w if self.flip_next else x), y, w, h, 'side'
+        if self.upper is not None:
+            boxes = self.upper.detectMultiScale(gray, scaleFactor=1.10, minNeighbors=3, minSize=(30, 30))
+            if len(boxes):
+                return (*biggest(boxes), 'body')
+        return None
+
+
+class Tracker:
+    """A person must be seen CONFIRM times to count and stays 'seen' through HOLD misses."""
+    CONFIRM, HOLD = 2, 6
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.box, self.kind, self.hits, self.misses = None, None, 0, self.HOLD + 1
+
+    def update(self, hit):
+        if hit:
+            x, y, w, h, self.kind = hit
+            self.box = [x, y, w, h] if self.box is None else [0.5 * o + 0.5 * n for o, n in zip(self.box, (x, y, w, h))]
+            self.hits += 1
+            self.misses = 0
+        else:
+            self.misses += 1
+            if self.misses > self.HOLD:
+                self.box, self.hits = None, 0
+        if self.box is not None and self.hits >= self.CONFIRM:
+            return (*self.box, self.kind)
+        return None
+
+
+class YuNetTracker:
+    """Background vision worker. snapshot() -> camera.Person; restarts the camera after faults."""
+    def __init__(self, config):
+        self.config = config
+        self.lock = threading.Lock()
+        self.latest = Person()
+        self.moving = False   # set by the controller: skip the slow contrast retry while driving
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name='vision', daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def snapshot(self):
+        with self.lock:
+            return self.latest
+
+    def preview(self):
+        return None  # frames stay on the robot
+
+    def _run(self):
+        while not self.stop_event.is_set():
+            camera = None
+            try:
+                camera = PiCamera(self.config)
+                detector, tracker = PersonDetector(self.config), Tracker()
+                log.info('Vision running (%s)', 'NanoDet person' + (' + YuNet face' if detector.yunet else '')
+                         if detector.person else 'YuNet' if detector.yunet else 'Haar')
+                while not self.stop_event.is_set():
+                    started = time.monotonic()
+                    frame = camera.frame()
+                    if frame is None:
+                        raise RuntimeError('Camera frame read failed')
+                    detector.retry = not self.moving
+                    raw = detector.detect(frame)
+                    hit = tracker.update(raw)
+                    width = frame.shape[1]
+                    face =detector.face_seen if detector.person is not None else (raw is not None and raw[4] == 'face')
+                    if hit:
+                        x, _, w, _, kind = hit
+                        person = Person(True, max(-1.0, min(1.0, 2 * (x + w / 2) / width - 1)), started, True,
+                                        face, w / width, kind, raw is not None)
+                    else:
+                        person = Person(False, 0.0, started, True, face)
+                    with self.lock:
+                        self.latest = person
+                    self.stop_event.wait(max(0, 1 / self.config.camera_hz - (time.monotonic() - started)))
+            except Exception:
+                log.exception('Vision stopped; motion is inhibited until the camera recovers')
+                with self.lock:
+                    self.latest = Person()
+                self.stop_event.wait(2)
+            finally:
+                if camera is not None:
+                    try:
+                        camera.close()
+                    except Exception:
+                        log.exception('Camera close failed')
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=3)
+        return not self.thread.is_alive()

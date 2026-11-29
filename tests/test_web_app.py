@@ -7,9 +7,9 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from config import Config
-from timer import Countdown
-from web_app import Dashboard, Handler, Server
+from deskbuddy.config import Config
+from deskbuddy.timer import Countdown
+from deskbuddy.web_app import Dashboard, Handler, Server
 
 
 class CountdownPauseTests(unittest.TestCase):

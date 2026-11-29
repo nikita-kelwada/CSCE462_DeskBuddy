@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from config import load_config
-from sensors import MockSensors
+from deskbuddy.config import load_config
+from deskbuddy.sensors import MockSensors
 from scripts.read_cliffs import main
 
-PROFILE = Path(__file__).resolve().parents[1] / 'config.pi3b-l298n.example.json'
+PROFILE = Path(__file__).resolve().parents[1] / 'config/examples/shared-cliffs.json'
 
 
 class SharedCliffTests(unittest.TestCase):
