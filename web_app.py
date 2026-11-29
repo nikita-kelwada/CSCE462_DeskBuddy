@@ -53,6 +53,8 @@ class Dashboard:
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
                 setattr(config, key, value)
+            elif key == 'focus_repeats' and value == int(value) and 1 <= value <= 12:
+                config.focus_repeats = int(value)        # stored as REAL: 3 comes back as 3.0
             elif key in ('display_mirror','display_rotate_180') and value in (0,1):
                 setattr(config,key.removeprefix('display_'),bool(value))
         try:
@@ -96,6 +98,9 @@ class Dashboard:
             self.app.companion.timer.start(remaining, now)
             self.app.companion.timer.total_seconds = total
             self.app.companion.timer.pause(now)
+            cycle, cycles = saved.get('cycle'), saved.get('cycles')
+            if type(cycle) is int and type(cycles) is int and 1 <= cycle <= cycles <= 12:
+                self.app.companion.cycle, self.app.companion.cycles = cycle, cycles   # resume the series
             self.session_seconds = planned
             self.session_task = str(saved.get('title', 'Open focus'))[:200]
             task_id = saved.get('active_task')
@@ -112,7 +117,8 @@ class Dashboard:
         if c.state in (State.FOCUS, State.BREAK):
             payload = {'state': c.state.value, 'remaining': c.timer.remaining(now),
                        'total': c.timer.total_seconds, 'planned': self.session_seconds,
-                       'title': self.session_task, 'active_task': self.active_task}
+                       'title': self.session_task, 'active_task': self.active_task,
+                       'cycle': c.cycle, 'cycles': c.cycles}
             self.db.execute('INSERT OR REPLACE INTO runtime VALUES(1,?)', (json.dumps(payload),))
         else:
             self.db.execute('DELETE FROM runtime')
@@ -248,6 +254,7 @@ class Dashboard:
                     'timer_seconds': a.companion.timer.total_seconds,
                     'paused': a.companion.timer.paused_remaining is not None,
                     'focus_seconds': a.config.focus_seconds, 'break_seconds': a.config.break_seconds,
+                    'focus_repeats': a.config.focus_repeats, 'cycle': a.companion.cycle, 'cycles': a.companion.cycles,
                     'active_task': self.active_task, 'tasks': tasks, 'sessions': sessions,
                     'attention': a.attention.snapshot(now), 'events': list(a.events),
                     'alert': a.companion.alert_active(now),
@@ -405,6 +412,11 @@ class Dashboard:
                     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 7200:
                         raise ValueError('Durations must be between 1 and 7200 seconds.')
                     values[key] = value
+                if 'focus_repeats' in data:            # optional: presets send only the lengths
+                    repeats = data['focus_repeats']
+                    if type(repeats) is not int or not 1 <= repeats <= 12:
+                        raise ValueError('Repeat focus must be a whole number from 1 to 12.')
+                    values['focus_repeats'] = repeats
                 for key, value in values.items():
                     setattr(a.config, key, value)
                     self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, value))
@@ -478,6 +490,8 @@ class Dashboard:
                 key = allowed.get(action) or simulated.get(action)
                 if key is None:
                     raise ValueError('Unknown robot action.')
+                if action in ('stop', 'reset') and a.companion.wake(now):
+                    a.notify('companion', 'Robot button pressed: the cat woke up.')
                 if action == 'reset':
                     self.revoke_drive()
                     if not a.safety.reset():
@@ -741,6 +755,10 @@ def main():
         follow_log.setFormatter(logging.Formatter('%(asctime)s.%(msecs)03d %(message)s', '%H:%M:%S'))
         logging.getLogger('follow').addHandler(follow_log)        # missions start/stop
         logging.getLogger('follow.trace').addHandler(follow_log)  # every decision (file only)
+        # presence / companion state changes -> data/companion.log (idle, waiting, sleep tuning)
+        companion_log = logging.FileHandler(ROOT / 'data' / 'companion.log')
+        companion_log.setFormatter(logging.Formatter('%(asctime)s.%(msecs)03d %(message)s', '%H:%M:%S'))
+        logging.getLogger('companion.presence').addHandler(companion_log)
     Path(database).parent.mkdir(parents=True, exist_ok=True)
     dashboard = None
     server = None

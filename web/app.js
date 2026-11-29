@@ -59,9 +59,12 @@ function accept(next){
   const signature=JSON.stringify([next.tasks,next.active_task]);if(signature!==taskSignature){taskSignature=signature;renderTasks();}
   const history=JSON.stringify(next.sessions);if(history!==historySignature){historySignature=history;renderHistory();}
   if(!$('settings-form').contains(document.activeElement)){
-    if(!timerSettingsDirty)for(const kind of ['focus','break']){
-      const seconds=next[`${kind}_seconds`],unit=seconds%60===0?60:1;
-      $(`${kind}-unit`).value=String(unit);$(`${kind}-duration`).max=7200/unit;$(`${kind}-duration`).value=seconds/unit;
+    if(!timerSettingsDirty){
+      for(const kind of ['focus','break']){
+        const seconds=next[`${kind}_seconds`],unit=seconds%60===0?60:1;
+        $(`${kind}-unit`).value=String(unit);$(`${kind}-duration`).max=7200/unit;$(`${kind}-duration`).value=seconds/unit;
+      }
+      $('focus-repeats').value=next.focus_repeats||1;
     }
   }
   const audio=next.audio;
@@ -124,29 +127,26 @@ function renderSensors(id,values,label){
 const PRESETS={focus:[25,45,60],break:[5,10,15]};
 const durationKey=mode=>mode==='focus'?'focus_seconds':'break_seconds';
 const modeName=mode=>mode==='focus'?'Focus':'Break';
-const minutesText=seconds=>`${+(seconds/60).toFixed(1)} min`;
+// Lengths can be seconds now (the Save lengths form): show '10 s' / '1 min 30 s', not '0.2 min'.
+const minutesText=seconds=>{seconds=Math.round(seconds);const m=Math.floor(seconds/60),s=seconds%60;return m&&s?`${m} min ${s} s`:m?`${m} min`:`${s} s`;};
 function timerMode(){return state&&['focus','break'].includes(state.state)?state.state:selectedMode;}
-// Break follows focus: focus preset N -> break preset N; a custom focus -> a custom break (focus / 5,
-// like 25 -> 5) that stays marked Custom until the break is changed on the Break tab.
-let breakCustom=false;try{breakCustom=localStorage.getItem('break-custom')==='1';}catch(e){}
-function setBreakCustom(value){breakCustom=value;try{localStorage.setItem('break-custom',value?'1':'0');}catch(e){}}
-function setDuration(mode,seconds,custom=false){
+// Presets: a focus preset also picks the matching break (25->5, 45->10, 60->15). Any other length,
+// in minutes or seconds, plus the repeat count, is set in the Save lengths form below the timer.
+function setDuration(mode,seconds){
   const body={focus_seconds:state.focus_seconds,break_seconds:state.break_seconds};body[durationKey(mode)]=seconds;
-  let linked=custom;
-  if(mode==='focus'){
-    const index=PRESETS.focus.indexOf(seconds/60);linked=index<0;
-    body.break_seconds=linked?Math.max(1,Math.round(seconds/300))*60:PRESETS.break[index]*60;
-  }
-  return command('settings',body).then(ok=>{if(ok){setBreakCustom(linked);updateTimer();}return ok;});
+  const index=PRESETS.focus.indexOf(seconds/60);
+  if(mode==='focus'&&index>=0)body.break_seconds=PRESETS.break[index]*60;
+  return command('settings',body).then(ok=>{if(ok)updateTimer();return ok;});
 }
-function closeCustom(){$('custom-focus-form').hidden=true;$('custom-focus-button').setAttribute('aria-expanded','false');}
+function roundsText(){return state.cycles>1?` ${state.cycle} of ${state.cycles}`:'';}
 function updateTimer(){
   if(!state)return;const active=['focus','break'].includes(state.state),mode=active?state.state:selectedMode;
   const total=active?state.timer_seconds:mode==='focus'?state.focus_seconds:state.break_seconds;
   const remaining=active?state.remaining-(state.paused?0:(performance.now()-receivedAt)/1000):total;
   $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${active&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
   $('timer-state').textContent=state.paused?'PAUSED':active?mode.toUpperCase():'READY';
-  $('timer-caption').textContent=state.paused?'Session paused.':active?mode==='focus'?'Focus session active.':'Break session active.':`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}`;
+  $('timer-caption').textContent=state.paused?'Session paused.':active?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
+    :`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}${state.focus_repeats>1?` · ${state.focus_repeats} rounds`:''}`;
   const button=$('timer-main'),icon=element('span','',`pixel-icon ${active&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
   const label=active?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
   if(button.dataset.label!==label){button.replaceChildren(icon,document.createTextNode(label));button.dataset.label=label;}
@@ -155,22 +155,22 @@ function updateTimer(){
   for(const preset of document.querySelectorAll('[data-preset]')){
     const minutes=presets[Number(preset.dataset.preset)],text=`${minutes} min`;
     preset.dataset.minutes=minutes;if(preset.textContent!==text)preset.textContent=text;
-    preset.disabled=active;preset.setAttribute('aria-pressed',String(!(mode==='break'&&breakCustom)&&minutes*60===current));
+    preset.disabled=active;preset.setAttribute('aria-pressed',String(minutes*60===current));
   }
-  const custom=(mode==='break'&&breakCustom)||!presets.some(m=>m*60===current),customButton=$('custom-focus-button');
+  // Custom only SHOWS a non-preset length; it is set in the Save lengths form (see the click handler).
+  const custom=!presets.some(m=>m*60===current),customButton=$('custom-focus-button');
   customButton.disabled=active;customButton.setAttribute('aria-pressed',String(custom));
   const customLabel=custom?`Custom · ${minutesText(current)}`:'Custom';
   if(customButton.textContent!==customLabel)customButton.textContent=customLabel;
-  $('custom-focus-label').textContent=`${modeName(mode)} minutes`;
-  if(active&&!$('custom-focus-form').hidden)closeCustom();
   $('focus-tab').classList.toggle('selected',mode==='focus');$('break-tab').classList.toggle('selected',mode==='break');
 }
 $('timer-main').addEventListener('click',()=>{if(!state)return;const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
 for(const b of document.querySelectorAll('[data-preset]'))b.addEventListener('click',()=>{if(state)setDuration(timerMode(),Number(b.dataset.minutes)*60);});
-$('custom-focus-button').addEventListener('click',()=>{const form=$('custom-focus-form'),open=form.hidden;form.hidden=!open;$('custom-focus-button').setAttribute('aria-expanded',String(open));if(open){if(state)$('custom-focus-minutes').value=Math.round(state[durationKey(timerMode())]/60);$('custom-focus-minutes').focus();}});
-$('custom-focus-form').addEventListener('submit',async e=>{e.preventDefault();if(!state)return;const mode=timerMode(),minutes=Math.round(Number($('custom-focus-minutes').value));if(!Number.isFinite(minutes)||minutes<1||minutes>120)return message('Choose 1 to 120 minutes.',true);if(await setDuration(mode,minutes*60,true)){closeCustom();message(mode==='focus'?`Focus set to ${minutes} min, break ${minutesText(state.break_seconds)}. Press Start focus.`:`Break set to ${minutes} min.`);}});
+$('custom-focus-button').addEventListener('click',()=>{    // jump to the form: lengths are set only there
+  const field=$(`${timerMode()}-duration`);field.scrollIntoView({behavior:'smooth',block:'center'});field.focus({preventScroll:true});field.select();
+});
 $('timer-reset').addEventListener('click',()=>command('timer',{action:'reset'}));
-for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()=>{if(state&&['focus','break'].includes(state.state))return message('Reset the current session before switching.');if(selectedMode!==mode)closeCustom();selectedMode=mode;updateTimer();});
+for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()=>{if(state&&['focus','break'].includes(state.state))return message('Reset the current session before switching.');selectedMode=mode;updateTimer();});
 $('task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{title:$('task-title').value,project:$('task-project').value}))$('task-title').value='';});
 $('edit-task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{action:'edit',id:Number($('edit-task-id').value),title:$('edit-task-title').value,project:$('edit-task-project').value}))$('edit-task-dialog').close();});
 for(const id of ['edit-task-close','edit-task-cancel'])$(id).addEventListener('click',()=>$('edit-task-dialog').close());
@@ -181,7 +181,10 @@ for(const kind of ['focus','break'])$(`${kind}-unit`).addEventListener('change',
 $('settings-form').addEventListener('submit',async e=>{
   e.preventDefault();
   const values=Object.fromEntries(['focus','break'].map(kind=>[`${kind}_seconds`,Number($(`${kind}-duration`).value)*Number($(`${kind}-unit`).value)]));
-  if(await command('settings',values)){timerSettingsDirty=false;setBreakCustom(false);accept(state);message('Lengths saved for the next session.');}
+  const repeats=Number($('focus-repeats').value);
+  if(!Number.isInteger(repeats)||repeats<1||repeats>12)return message('Repeat focus must be a whole number from 1 to 12.',true);
+  values.focus_repeats=repeats;
+  if(await command('settings',values)){timerSettingsDirty=false;accept(state);message(repeats>1?`Saved: ${repeats} focus rounds with breaks, then a celebration.`:'Lengths saved for the next session.');}
 });
 for(const b of document.querySelectorAll('[data-robot]'))b.addEventListener('click',async()=>{const ok=await command('robot',{action:b.dataset.robot});if(ok&&b.dataset.robot==='reset')b.blur();});
 $('face-me').addEventListener('click',()=>command('autonomy',{action:'face'}));$('park-robot').addEventListener('click',()=>command('autonomy',{action:'park'}));

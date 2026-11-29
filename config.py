@@ -88,6 +88,9 @@ class Config:
     # Companion behaviour
     away_seconds: float = 20  # no person for this long while idle -> waiting
     presence_range_m: float = 0.8  # something approaching inside this range = arrival
+    focus_repeats: int = 1   # focus rounds per series (website 'Repeat focus'): focus -> break -> focus ...
+    presence_min_width: float = 0.12  # whole-body person boxes narrower than this (someone far across
+                                      # the room, small false hits) don't count as 'at the desk'
     break_alert_seconds: float = 30  # repeat the break reminder sound for at most this long
     break_alert_interval: float = 1.5
     # Audio: 'pygame' tones, or 'cat' = synthesized cat sounds through aplay
@@ -197,10 +200,13 @@ class Config:
                 raise ValueError(f'{name} must be positive and finite')
         for name, low, high in (('left_trim', 0, 1), ('right_trim', 0, 1), ('follow_speed', 0, 1),
                                 ('yunet_score', 0, 1), ('face_close_frac', 0, 1),
-                                ('person_score', 0, 1), ('person_close_frac', 0, 1)):
+                                ('person_score', 0, 1), ('person_close_frac', 0, 1),
+                                ('presence_min_width', 0, 1)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not low < value <= high:
                 raise ValueError(f'{name} must be in ({low}, {high}]')
+        if type(self.focus_repeats) is not int or not 1 <= self.focus_repeats <= 12:
+            raise ValueError('focus_repeats must be a whole number from 1 to 12')
         for name, high in (('min_duty', 0.95), ('kick_seconds', 0.5)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= high:

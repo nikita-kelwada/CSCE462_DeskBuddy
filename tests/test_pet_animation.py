@@ -173,6 +173,16 @@ class BehaviorTests(unittest.TestCase):
         self.assertIs(b.manager.player.clip,self.clips['idle'])
         self.assertNotIn('approach',b.choices)
 
+    def test_waiting_stays_in_the_box_until_the_user_returns(self):
+        b = self.make()
+        b.set_waiting(True)
+        self.assertEqual((b.animation_name, b.mode), ('box', 'waiting'))
+        for _ in range(20):                                         # many hold periods: never idle
+            b.update(.5, hour=12)
+            self.assertEqual(b.animation_name, 'box')
+        b.set_waiting(False)
+        self.assertEqual(b.animation_name, 'idle')
+
     def test_older_asset_packs_keep_idle_when_approach_is_unavailable(self):
         b = self.make()
         b.set_approaching(True)

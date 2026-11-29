@@ -19,6 +19,8 @@ from safety import SafetyMonitor
 from sensors import HardwareSensors, MockSensors, RangeWorker
 
 log = logging.getLogger(__name__)
+presence_log = logging.getLogger('companion.presence')   # data/companion.log on the robot (file only)
+presence_log.propagate = False
 
 
 class Application:
@@ -44,7 +46,11 @@ class Application:
         self.connect_info = None      # callable -> 'Phone: <address>  code <pairing code>' (web app sets it)
         self.hint_until = 0.0
         self.follow_blocked = False   # set after a search gives up; cleared when someone is seen
-        self.previous_distance = None
+        self.range_far = False        # distance sensor saw nothing close since the last arrival
+        self.range_near = 0           # consecutive NEW readings inside presence_range_m
+        self.range_stamp = None
+        self.started_at = time.monotonic()   # the cat sleeps at startup until a person or a tap wakes it
+        self.presence_trace = None
         self.last_moving = -math.inf
         try:
             if not hardware:
@@ -235,12 +241,26 @@ class Application:
         if (reading.valid and reading.distance_m is not None and math.isfinite(reading.distance_m)
                 and 0 <= now - reading.timestamp <= self.config.sensor_timeout):
             distance = reading.distance_m
-        if distance is None or now - self.last_moving < 1.0:
-            self.previous_distance = None
+        # Ignore the first seconds after startup (sensor settling) and anything while moving.
+        if distance is None or now - self.last_moving < 1.0 or now - self.started_at < 5.0:
+            self.range_far, self.range_near = False, 0
             return False
-        previous, self.previous_distance = self.previous_distance, distance
-        return (previous is not None and previous >= self.config.presence_range_m + 0.1
-                and distance < self.config.presence_range_m)
+        if reading.timestamp == self.range_stamp:      # judge each sensor reading once
+            return False
+        self.range_stamp = reading.timestamp
+        if distance >= self.config.presence_range_m + 0.1:
+            self.range_far, self.range_near = True, 0
+            return False
+        if distance >= self.config.presence_range_m:
+            self.range_near = 0
+            return False
+        # Two readings in a row inside the range after a far one: a single noisy echo (the
+        # HC-SR04 often jumps between 'no echo' and a near value) must not count as an arrival.
+        self.range_near += 1
+        if self.range_far and self.range_near >= 2:
+            self.range_far = False
+            return True
+        return False
 
     def _update_follower_mission(self, before, now, person_seen):
         """Which autonomous movement fits the companion state (only while Follow is on)."""
@@ -267,6 +287,9 @@ class Application:
         if not self.live_camera:
             detected = person.detected and person.valid
             now = time.monotonic()
+        # Only someone AT the desk counts: the whole-body detector also sees people far across
+        # the room and the odd small false hit, which kept resetting the waiting/sleep clocks.
+        far_away = detected and person.kind == 'person' and person.width < self.config.presence_min_width
         if self.safety.reason != self.last_safety_reason:
             if self.safety.reason:
                 self.facing.cancel('Safety stop')
@@ -285,7 +308,16 @@ class Application:
         if arrival and self.companion.state in (State.SLEEPING, State.WAITING):
             self.notify('companion', 'Distance sensor: someone approached.')
         before = self.companion.state
-        self.companion.update(detected or arrival, now)
+        present = (detected and not far_away) or arrival
+        self.companion.update(present, now)
+        trace = (self.companion.state.value, present, far_away, arrival)
+        if trace != self.presence_trace:
+            self.presence_trace = trace
+            presence_log.info('state=%-11s present=%-5s camera=%s%s sonar=%s%s', trace[0], present,
+                              f'{person.kind or "person"} w={person.width:.2f} x={person.x:+.2f}' if detected else 'nobody',
+                              ' (too far, ignored)' if far_away else '',
+                              f'{reading.distance_m:.2f}m' if reading.distance_m is not None else '--',
+                              ' ARRIVAL' if arrival else '')
         if before != self.companion.state:
             c = self.companion
             messages = {State.GREETING: 'Welcome back!' if c.greeting_kind == 'welcome back' else 'Hello! Person detected.',
@@ -295,6 +327,10 @@ class Application:
                         State.SLEEPING: 'Companion sleeping.'}
             if c.state == State.IDLE and before == State.BREAK:
                 self.notify('focus', 'Break over. Ready for another session?')
+            elif c.state == State.FOCUS and before == State.BREAK:
+                self.notify('focus', f'Break over: focus round {c.cycle} of {c.cycles}.')
+            elif c.state == State.CELEBRATION and before == State.BREAK:
+                self.notify('companion', f'All {c.cycles} focus rounds done! Celebrating.')
             elif c.state in messages:
                 self.notify('companion', messages[c.state])
             if not self.follow and c.state in (State.GREETING, State.BREAK):

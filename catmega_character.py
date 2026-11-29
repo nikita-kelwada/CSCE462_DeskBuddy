@@ -52,6 +52,7 @@ class CatMegaCharacter:
         self.previous_time = now
         state = companion.state.value
         self.behavior.set_focus(state == 'focus')
+        self.behavior.set_waiting(state == 'waiting')
         if companion.person_present:
             self.behavior.activity()
         # The companion state machine owns sleep (presence/inactivity); never let the clock
@@ -64,6 +65,10 @@ class CatMegaCharacter:
         if self.previous_sessions is not None and companion.sessions > self.previous_sessions:
             self.completion('focus')
         self.previous_sessions = companion.sessions
+        series = getattr(companion, 'series_completed', 0)
+        if getattr(self, 'previous_series', None) is not None and series > self.previous_series:
+            self.completion('focus')                 # whole repeated series done: celebrate again
+        self.previous_series = series
         self.behavior.set_approaching(companion.approaching and state not in ('sleeping', 'focus'))
         self.behavior.update(dt)
         scale = max(1,min(surface.get_width()//64,(surface.get_height()-72)//64))

@@ -39,6 +39,11 @@ class Companion:
         self.approaching = False  # Set from actual motor output by the controller.
         self.absent_since = now
         self.timer = Countdown()
+        # Repeated focus: round `cycle` of `cycles`. After each break the next focus round starts by
+        # itself; after the LAST break of a repeated series the cat celebrates, then goes idle.
+        self.cycle, self.cycles = 0, 1
+        self.series_completed = 0     # finished repeated series (the display celebrates on change)
+        self._next_round = False
         self.sessions = 0
         self.react_until = 0.0
         self.reaction = None  # happy / surprised / excited / notice, shown while now < react_until
@@ -61,6 +66,11 @@ class Companion:
         self.alert_until = 0.0
         if state != State.CELEBRATION:
             self.celebrate_then_break = False
+        if state == State.FOCUS and not self._next_round:
+            self.cycle, self.cycles = 1, self.config.focus_repeats      # a new focus series
+        elif state not in (State.FOCUS, State.BREAK, State.CELEBRATION):
+            self.cycle, self.cycles = 0, 1                              # reset / idle: series over
+        self._next_round = False
         if state == State.FOCUS:
             self.timer.start(self.config.focus_seconds, now)
         elif state == State.BREAK:
@@ -91,17 +101,28 @@ class Companion:
             return True
         return False
 
+    def wake(self, now):
+        """Wake a sleeping cat with a hello (tap, or the robot Stop/Start buttons on the website).
+        At startup the cat sleeps until a person, a tap or one of these wakes it."""
+        if self.state != State.SLEEPING:
+            return False
+        self.last_activity = now
+        self.greeting_kind = 'hello'
+        self.transition(State.GREETING, now)
+        return True
+
     def tap(self, count, now):
         """A finished group of `count` taps. Returns a short description for the activity feed."""
         self.last_activity = now
         if self.state == State.SLEEPING:
             self.react('surprised', now)
             self.sounds.append('surprised')
-            self.greeting_kind = 'hello'
-            self.transition(State.GREETING, now)
+            self.wake(now)
             return 'Tap woke the cat up.'
-        if count == 2 and self.acknowledge(now):
-            return 'Double tap: break reminder acknowledged. Enjoy your break!'
+        # The break alert sound shakes the board and briefly mutes the tap sensor, so one tap of a
+        # double tap is often lost or split: accept 2 or 3 taps to acknowledge while it is ringing.
+        if count in (2, 3) and self.acknowledge(now):
+            return f'{"Double" if count == 2 else "Triple"} tap: break reminder acknowledged. Enjoy your break!'
         if count == 1:
             self.react('happy', now)
             self.sounds.append('tap')
@@ -145,7 +166,15 @@ class Companion:
         elif self.state == State.CELEBRATION and now - self.entered >= self.config.celebration_seconds:
             self.transition(State.BREAK if self.celebrate_then_break else State.IDLE, now)
         elif self.state == State.BREAK and self.timer.expired(now):
-            self.transition(State.IDLE, now)
+            if 0 < self.cycle < self.cycles:
+                self.cycle += 1                       # next round of a repeated series
+                self._next_round = True
+                self.transition(State.FOCUS, now)
+            elif self.cycle and self.cycles > 1:
+                self.series_completed += 1            # last break of the series: celebrate, then idle
+                self.transition(State.CELEBRATION, now)
+            else:
+                self.transition(State.IDLE, now)
         elif self.state in (State.IDLE, State.WAITING) and now - self.last_activity >= self.config.sleep_seconds:
             self.transition(State.SLEEPING, now)
         elif (self.state == State.IDLE and not detected and self.absent_since is not None

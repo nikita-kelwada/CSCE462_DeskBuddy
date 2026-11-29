@@ -86,6 +86,50 @@ class UseCaseTests(unittest.TestCase):
         self.pet.tap(3, 5)
         self.assertIn('purr', self.pet.drain_sounds())
 
+    def test_repeated_focus_rounds_then_final_celebration(self):
+        c = Config(focus_seconds=10, break_seconds=20, celebration_seconds=2, greeting_seconds=1,
+                   away_seconds=500, sleep_seconds=900, break_alert_seconds=6, focus_repeats=2)
+        pet = Companion(c, 0)
+        pet.interact('focus', 0)
+        self.assertEqual((pet.state, pet.cycle, pet.cycles), (State.FOCUS, 1, 2))
+        pet.update(True, 10); self.assertEqual(pet.state, State.CELEBRATION)    # each focus still celebrates
+        pet.update(True, 12); self.assertEqual(pet.state, State.BREAK)
+        pet.update(True, 32)
+        self.assertEqual((pet.state, pet.cycle), (State.FOCUS, 2))              # break -> next focus round
+        self.assertAlmostEqual(pet.timer.remaining(32), 10)
+        pet.update(True, 42); pet.update(True, 44); self.assertEqual(pet.state, State.BREAK)
+        pet.update(True, 64)
+        self.assertEqual((pet.state, pet.series_completed), (State.CELEBRATION, 1))  # last break: celebrate
+        pet.update(True, 66)
+        self.assertEqual((pet.state, pet.cycle, pet.sessions), (State.IDLE, 0, 2))
+
+    def test_single_focus_ends_idle_and_reset_cancels_a_series(self):
+        pet = Companion(Config(focus_seconds=10, break_seconds=20, celebration_seconds=2, focus_repeats=1), 0)
+        pet.interact('focus', 0); pet.update(True, 10); pet.update(True, 12); pet.update(True, 32)
+        self.assertEqual((pet.state, pet.series_completed), (State.IDLE, 0))     # one round: no extra party
+        series = Companion(Config(focus_seconds=10, break_seconds=20, focus_repeats=3), 0)
+        series.interact('focus', 0)
+        series.transition(State.IDLE, 5)                                         # website Reset
+        self.assertEqual((series.cycle, series.cycles), (0, 1))
+
+    def test_two_or_three_taps_acknowledge_the_break_alert(self):
+        for taps in (2, 3):
+            pet = Companion(self.c, 0)
+            pet.interact('focus', 0)
+            pet.update(True, 10)
+            pet.update(True, 12)
+            self.assertTrue(pet.alert_active(13))
+            self.assertIn('acknowledged', pet.tap(taps, 13))
+            self.assertFalse(pet.alert_active(13))
+
+    def test_starts_asleep_until_person_tap_or_robot_button(self):
+        self.assertEqual(self.pet.state, State.SLEEPING)
+        self.pet.update(False, 100)
+        self.assertEqual(self.pet.state, State.SLEEPING)          # nobody: keeps sleeping
+        self.assertTrue(self.pet.wake(101))                        # website Stop/Start robot
+        self.assertEqual(self.pet.state, State.GREETING)
+        self.assertFalse(self.pet.wake(102))                       # already awake: no-op
+
 
 def person(x=0.0, t=0.0, detected=True, width=0.1, kind='face'):
     return Person(detected, x, t, True, detected, width if detected else 0, kind if detected else '')
@@ -337,14 +381,48 @@ class ApplicationTests(unittest.TestCase):
         a = self.app
         a.camera.set(detected=False)
         a.companion.transition(State.SLEEPING, time.monotonic())
+        a.started_at -= 10                                          # past the startup settle time
         a.sensors.set(distance=1.5)
         time.sleep(.1)
         self.tick_for(.1)
         self.assertEqual(a.companion.state, State.SLEEPING)
         a.sensors.set(distance=.5)
         time.sleep(.1)
-        self.tick_for(.1)
+        self.tick_for(.4)                                           # needs 2 readings in a row
         self.assertEqual(a.companion.state, State.GREETING)
+
+    def test_distance_sensor_ignores_startup_and_single_blips(self):
+        a = self.app
+        a.camera.set(detected=False)
+        a.companion.transition(State.SLEEPING, time.monotonic())
+        a.sensors.set(distance=1.5)
+        self.tick_for(.1)
+        a.sensors.set(distance=.5)
+        self.tick_for(.4)
+        self.assertEqual(a.companion.state, State.SLEEPING)        # first 5 s after startup: ignored
+        a.started_at -= 10
+        stamp = [100.0]
+        def one(d):
+            stamp[0] += 1
+            now = time.monotonic()
+            return a._proximity_arrival(SensorReading(d, now, True), now)
+        a.last_moving = -1e9
+        self.assertFalse(one(2.0))
+        self.assertFalse(one(.5))                                  # one near echo: a blip
+        self.assertFalse(one(2.0))
+        self.assertFalse(one(.5))
+        self.assertTrue(one(.5))                                   # two in a row: an arrival
+
+    def test_far_away_person_does_not_wake_or_keep_the_cat_awake(self):
+        a = self.app
+        a.companion.transition(State.SLEEPING, time.monotonic())
+        a.camera.set(detected=True, width=.05)
+        a.camera.snapshot = lambda: Person(True, 0.0, time.monotonic(), True, False, .05, 'person')
+        self.tick_for(.2)
+        self.assertEqual(a.companion.state, State.SLEEPING)        # tiny box across the room
+        a.camera.snapshot = lambda: Person(True, 0.0, time.monotonic(), True, False, .4, 'person')
+        self.tick_for(.2)
+        self.assertEqual(a.companion.state, State.GREETING)        # someone at the desk
 
     def test_follow_comes_over_when_break_starts(self):
         a = self.app

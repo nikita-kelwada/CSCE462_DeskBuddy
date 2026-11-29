@@ -32,7 +32,7 @@
           <div class="timer-tabs" aria-label="Session type"><button id="focus-tab" class="selected">Focus</button><button id="break-tab">Break</button></div>
           <div id="countdown" role="timer" aria-label="Time remaining">25:00</div>
           <div class="pixel-progress" id="timer-ring"><i id="timer-progress"></i></div>
-          <div class="timer-presets" id="timer-presets" aria-label="Focus duration"><button class="quiet-button" data-preset="0" data-minutes="25">25 min</button><button class="quiet-button" data-preset="1" data-minutes="45">45 min</button><button class="quiet-button" data-preset="2" data-minutes="60">60 min</button><button class="quiet-button" id="custom-focus-button" type="button" aria-expanded="false" aria-controls="custom-focus-form">Custom</button></div><form id="custom-focus-form" class="custom-focus" hidden><label for="custom-focus-minutes" id="custom-focus-label">Focus minutes</label><input id="custom-focus-minutes" type="number" min="1" max="120" step="1" inputmode="numeric" required placeholder="1–120"><button class="small-button" type="submit">Set</button></form>
+          <div class="timer-presets" id="timer-presets" aria-label="Focus duration"><button class="quiet-button" data-preset="0" data-minutes="25">25 min</button><button class="quiet-button" data-preset="1" data-minutes="45">45 min</button><button class="quiet-button" data-preset="2" data-minutes="60">60 min</button><button class="quiet-button" id="custom-focus-button" type="button" title="Set any length in the form below">Custom</button></div>
           <p class="timer-caption" id="timer-caption">Choose a task or start an open session.</p>
           <div class="timer-actions"><button class="primary" id="timer-main"><span class="pixel-icon icon-play" aria-hidden="true"></span>Start focus</button><button class="quiet-button" id="timer-reset">Reset</button><button class="primary" id="ack-button" data-robot="acknowledge" hidden>Got it, taking a break</button></div>
           <div class="working-on"><span class="tiny-label">SELECTED TASK</span><strong id="working-task">Open focus</strong></div>
@@ -41,8 +41,9 @@
             <label for="focus-unit">Unit<select id="focus-unit"><option value="60">Minutes</option><option value="1">Seconds</option></select></label>
             <label for="break-duration">Break length<input id="break-duration" type="number" min="1" max="120" step="1" value="5" required></label>
             <label for="break-unit">Unit<select id="break-unit"><option value="60">Minutes</option><option value="1">Seconds</option></select></label>
+            <label for="focus-repeats">Repeat focus<input id="focus-repeats" type="number" min="1" max="12" step="1" value="1" inputmode="numeric" required></label>
             <button class="small-button" type="submit">Save lengths</button>
-          </form><small>For a quick test, choose Seconds: try 10 focus and 5 break. Save before starting. Changes apply to the next session.</small></div>
+          </form><small>For a quick test, choose Seconds: try 10 focus and 5 break. Repeat 2 or more runs focus → break → focus… and celebrates after the last break. Save before starting. Changes apply to the next session.</small></div>
         </section>
         <section class="panel task-panel" id="tasks">
           <div class="panel-title"><h2>Tasks</h2><span class="count-pill" id="task-count">0 left</span></div>
