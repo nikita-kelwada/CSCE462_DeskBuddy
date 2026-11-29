@@ -4,8 +4,9 @@ Use cases (One Pager):
   Greeting          SLEEPING/WAITING + person arrives (camera or proximity) -> GREETING -> IDLE
   Focus companion   start focus (web app / F key) -> FOCUS with a calm studying animation
   Session complete  focus timer ends -> CELEBRATION (special animation + sound)
-  Break reminder    -> BREAK: reminder animation + repeating sound until acknowledged
-                    (double tap or web button), for at most break_alert_seconds
+  Break reminder    focus over -> BREAK waits (timer not running) with a repeating cue until the
+                    user taps (1-3 taps) or presses Start break; then the break timer runs.
+                    Break over with rounds left -> waits the same way for a tap to start focus.
   Presence          person gone away_seconds while IDLE -> WAITING; returns -> "welcome back"
   Idle / sleep      no activity for sleep_seconds -> SLEEPING
   Tap               1 tap = happy, 2 taps = excited (or acknowledge), 3 = purr; waking = surprised
@@ -30,6 +31,8 @@ class State(str, Enum):
 
 class Companion:
     REACTION_SECONDS = 1.5
+    READY_CUE_SECONDS = 10   # 'time to focus' meow repeats this often until the user taps
+    BREAK_CUE_FAST = 3.0     # 'break time' cue spacing for the first break_alert_seconds
 
     def __init__(self, config, now):
         self.config = config
@@ -40,13 +43,19 @@ class Companion:
         self.approaching = False  # Set from actual motor output by the controller.
         self.absent_since = now
         self.timer = Countdown()
-        # Repeated focus: round `cycle` of `cycles`. After each break the next focus round starts by
-        # itself; after the LAST break of a repeated series the cat celebrates, then goes idle.
+        # Repeated focus: round `cycle` of `cycles`. After each break the next focus round waits for
+        # the user's tap (focus_pending); after the LAST break the cat celebrates, then goes idle.
         self.cycle, self.cycles = 0, 1
         self.cycle_focus_seconds = config.focus_seconds
         self.cycle_break_seconds = config.break_seconds
         self.series_completed = 0     # finished repeated series (the display celebrates on change)
         self._next_round = False
+        # Break over with more rounds to go: wait on the break screen until the user TAPS (or presses
+        # the website button) so they know when to lock back in. The cue repeats until then.
+        self.focus_pending = False
+        self.next_ready_cue = 0.0
+        self.break_pending = False    # focus over: break waits for the user's tap to start
+        self._break_after_focus = False
         self.sessions = 0
         self.react_until = 0.0
         self.reaction = None  # happy / surprised / excited / notice, shown while now < react_until
@@ -67,6 +76,8 @@ class Companion:
             self.last_activity = now
         self.timer.cancel()
         self.alert_until = 0.0
+        self.focus_pending = False
+        self.break_pending = False
         if state != State.CELEBRATION:
             self.celebrate_then_break = False
         if state == State.FOCUS and not self._next_round:
@@ -82,11 +93,16 @@ class Companion:
         if state == State.FOCUS:
             self.timer.start(self.cycle_focus_seconds, now)
         elif state == State.BREAK:
-            self.timer.start(self.cycle_break_seconds if self.cycle else self.config.break_seconds, now)
-            self.alert_until = now + self.config.break_alert_seconds
-            self.next_alert = now + self.config.break_alert_interval
+            if self._break_after_focus:
+                # Focus just ended: wait for a tap to start the break timer. Cues are spaced out
+                # (the tap sensor is muted while a sound plays, so a 1.5 s cue drowned out taps).
+                self.break_pending = True
+                self.next_alert = now + self.BREAK_CUE_FAST
+            else:
+                self.timer.start(self.break_length(), now)   # break started by the user directly
         elif state == State.IDLE and previous == State.BREAK:
             self.sounds.append('break_over')
+        self._break_after_focus = False
         sound = {State.GREETING: 'greeting', State.BREAK: 'break_alert',
                  State.CELEBRATION: 'celebration'}.get(state)
         if sound:
@@ -96,18 +112,33 @@ class Companion:
         self.reaction = kind
         self.react_until = now + (self.REACTION_SECONDS if seconds is None else seconds)
 
+    def break_length(self):
+        return self.cycle_break_seconds if self.cycle else self.config.break_seconds
+
     def alert_active(self, now):
-        return self.state == State.BREAK and self.timer.paused_remaining is None and now < self.alert_until
+        """The break is waiting for the user's tap (its timer has not started)."""
+        return self.state == State.BREAK and self.break_pending
 
     def acknowledge(self, now):
-        """Stop the break reminder. Returns True if a reminder was active."""
+        """Tap / website 'Start break': start the waiting break. Returns True if one was waiting."""
         self.last_activity = now
-        if self.alert_active(now):
-            self.alert_until = 0.0
-            self.react('happy', now)
-            self.sounds.append('purr')
-            return True
-        return False
+        if not self.alert_active(now):
+            return False
+        self.break_pending = False
+        self.timer.start(self.break_length(), now)
+        self.react('happy', now)
+        self.sounds.append('tap')
+        return True
+
+    def start_next_round(self, now):
+        """Tap / website button after a break: begin the next focus round of the series."""
+        if not self.focus_pending:
+            return False
+        self.cycle += 1
+        self._next_round = True
+        self.react('happy', now)
+        self.transition(State.FOCUS, now)
+        return True
 
     def wake(self, now):
         """Wake a sleeping cat with a hello (tap, or the robot Stop/Start buttons on the website).
@@ -122,15 +153,17 @@ class Companion:
     def tap(self, count, now):
         """A finished group of `count` taps. Returns a short description for the activity feed."""
         self.last_activity = now
+        if count <= 3 and self.start_next_round(now):
+            return f'Tap: focus round {self.cycle} of {self.cycles} started. Lock in!'
         if self.state == State.SLEEPING:
             self.react('surprised', now)
             self.sounds.append('surprised')
             self.wake(now)
             return 'Tap woke the cat up.'
-        # The break alert sound shakes the board and briefly mutes the tap sensor, so one tap of a
-        # double tap is often lost or split: accept 2 or 3 taps to acknowledge while it is ringing.
-        if count in (2, 3) and self.acknowledge(now):
-            return f'{"Double" if count == 2 else "Triple"} tap: break reminder acknowledged. Enjoy your break!'
+        # A waiting break or focus round starts on any 1-3 taps (the cue sounds mute the tap sensor
+        # for a moment, so a strict double tap was unreliable).
+        if count <= 3 and self.acknowledge(now):
+            return 'Tap: break acknowledged, timer started. Relax!'
         if count == 1:
             self.react('happy', now)
             self.sounds.append('tap')
@@ -164,7 +197,9 @@ class Companion:
         self.person_present = detected
         if self.alert_active(now) and now >= self.next_alert:
             self.sounds.append('break_alert')
-            self.next_alert = now + self.config.break_alert_interval
+            # every few seconds at first, then calmer; it keeps waiting for the tap either way
+            fast = now - self.entered < self.config.break_alert_seconds
+            self.next_alert = now + (self.BREAK_CUE_FAST if fast else self.READY_CUE_SECONDS)
         if self.state == State.GREETING and now - self.entered >= self.config.greeting_seconds:
             self.transition(State.IDLE, now)
         elif self.state == State.FOCUS and self.timer.expired(now):
@@ -172,12 +207,17 @@ class Companion:
             self.transition(State.CELEBRATION, now)
             self.celebrate_then_break = True
         elif self.state == State.CELEBRATION and now - self.entered >= self.config.celebration_seconds:
+            self._break_after_focus = self.celebrate_then_break
             self.transition(State.BREAK if self.celebrate_then_break else State.IDLE, now)
         elif self.state == State.BREAK and self.timer.expired(now):
             if 0 < self.cycle < self.cycles:
-                self.cycle += 1                       # next round of a repeated series
-                self._next_round = True
-                self.transition(State.FOCUS, now)
+                if not self.focus_pending:            # next round waits for a tap
+                    self.focus_pending = True
+                    self.alert_until = 0.0
+                    self.next_ready_cue = now
+                if now >= self.next_ready_cue:
+                    self.sounds.append('focus_ready')
+                    self.next_ready_cue = now + self.READY_CUE_SECONDS
             elif self.cycle and self.cycles > 1:
                 self.series_completed += 1            # last break of the series: celebrate, then idle
                 self.transition(State.CELEBRATION, now)

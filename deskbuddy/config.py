@@ -108,7 +108,7 @@ class Config:
     yunet_model: str = 'assets/models/face_detection_yunet_2023mar.onnx'
     yunet_score: float = 0.6
     person_model: str = 'assets/models/person_detection_nanodet_2022nov.onnx'
-    person_score: float = 0.4     # NanoDet confidence needed for a person box
+    person_score: float = 0.35    # NanoDet confidence needed for a person box (0.4 missed close/seated users)
     person_close_frac: float = 0.8  # a person box this wide (fraction of the frame) = arrived
     camera_rotate_180: bool = False
     camera_exposure_ev: float = 0.0
@@ -130,6 +130,8 @@ class Config:
     face_close_frac: float = 0.45
     search_timeout: float = 20
     celebrate_wiggle: bool = True
+    retreat_distance_m: float = 0.75   # next focus round starts: back away until this far from the user
+    retreat_max_seconds: float = 4.0   # ...or for at most this long (or until a back edge stops it)
 
     def validate(self, hardware=False, *, sensors_only=False):
         for name in ('task_xp','habit_xp'):
@@ -209,7 +211,7 @@ class Config:
         for name in ('auto_rearm', 'camera_rotate_180', 'turn_invert', 'celebrate_wiggle', 'follow_enabled'):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f'{name} must be a JSON boolean')
-        for name in ('away_seconds', 'presence_range_m', 'break_alert_seconds', 'break_alert_interval',
+        for name in ('retreat_distance_m', 'retreat_max_seconds', 'away_seconds', 'presence_range_m', 'break_alert_seconds', 'break_alert_interval',
                      'tap_threshold', 'tap_max_threshold', 'follow_target_m', 'search_timeout'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:

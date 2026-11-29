@@ -141,6 +141,15 @@ class DashboardTests(unittest.TestCase):
         self.request('POST', '/api/timer', {'action':'reset'})
         self.assertEqual(len(self.dashboard.snapshot()['sessions']), 1)
 
+    def test_timer_actions_keep_follow_and_robot_moves(self):
+        app = self.dashboard.app
+        app.follow = True
+        app.follower.start('retreat', time.monotonic())
+        self.request('POST', '/api/timer', {'action':'start'})      # starting focus revokes the phone lease
+        self.assertTrue(app.follow)                                  # ...but must not turn Follow off
+        self.assertIn(app.follower.mission, ('retreat', None))
+        self.assertNotEqual(app.follower.status, 'Manual control')
+
     def test_motion_requires_reset_and_edge_latches(self):
         self.assertFalse(self.dashboard.snapshot()['robot']['moving'])
         self.request('POST', '/api/robot', {'action':'up'})

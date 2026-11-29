@@ -40,9 +40,9 @@
   "camera_hz": 8,
   "camera_timeout": 2.5,
   "camera_exposure_ev": 0.7,
-  "camera_rotate_180": false,
+  "camera_rotate_180": true,
   "camera_flip": false,
-  "turn_invert": false,
+  "turn_invert": true,
 
   "tap_backend": "mpu6050",
   "audio_backend": "cat",

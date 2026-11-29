@@ -212,6 +212,7 @@ class BehaviorTests(unittest.TestCase):
         self.pet.update(False, 2 + self.pet.config.celebration_seconds)
         self.assertEqual(self.pet.state, State.BREAK)
         self.assertTrue(self.pet.alert_active(self.pet.entered))
+        self.assertTrue(self.pet.acknowledge(self.pet.entered))      # the break starts on a tap
         end = self.pet.entered + self.pet.config.break_seconds
         self.pet.update(False, end)
         self.assertEqual(self.pet.state, State.IDLE)

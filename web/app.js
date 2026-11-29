@@ -35,7 +35,9 @@ function clock(seconds){const n=Math.max(0,Math.ceil(seconds));return `${String(
 function accept(next){
   state=next;receivedAt=performance.now();connectionStatus(!next.error,next.error?'Controller stopped':'Connected');
   const hardware=next.mode==='hardware',liveCamera=next.camera_mode==='live',r=next.robot;
-  $('ack-button').hidden=!next.alert;
+  $('ack-button').hidden=!next.alert&&!next.focus_pending;
+  const ackLabel=next.focus_pending?`Start focus round ${next.cycle+1}`:'Start break';
+  if($('ack-button').textContent!==ackLabel)$('ack-button').textContent=ackLabel;
   $('mode-tag').textContent=hardware?'HARDWARE':'SIMULATION';$('robot-mode').textContent=hardware?'HARDWARE':'SIMULATION';
   $('mode').textContent=hardware?'Raspberry Pi hardware':liveCamera?'Live detection · simulated wheels':'Simulation';
   $('simulation-controls').hidden=hardware;
@@ -46,7 +48,7 @@ function accept(next){
   $('safety-reason').textContent=next.error||r.reason||'Safety sensors healthy.';
   $('safety-status').classList.toggle('ready',!r.inhibited&&!next.error);
   $('moving-tag').hidden=!r.moving;
-  $('follow-button').textContent=r.follow?'Stop following':'Follow person';$('follow-button').setAttribute('aria-pressed',String(r.follow));
+  $('follow-button').textContent=r.follow?'● Follow person: ON':'Follow person: OFF';$('follow-button').setAttribute('aria-pressed',String(r.follow));
   $('camera-target').textContent=!r.camera_valid?'Detection unavailable':r.person?'Person detected':'No person detected';
   $('hardware-note').textContent=hardware?'Real motor outputs. Sensor faults lock all movement.':'Simulated wheels and sensors. No physical outputs.';
   for(const b of document.querySelectorAll('[data-drive]'))b.disabled=!connected||r.inhibited||!!next.error||b.dataset.drive==='down'&&!r.reverse_allowed;
@@ -166,13 +168,15 @@ function updateTimer(){
   const timing=['focus','break'].includes(state.state),celebrating=state.state==='celebration'&&state.cycle>0;
   const active=timing||celebrating,mode=timing?state.state:selectedMode;
   const total=timing?state.timer_seconds:mode==='focus'?state.focus_seconds:state.break_seconds;
-  const remaining=celebrating?0:timing?state.remaining-(state.paused?0:(performance.now()-receivedAt)/1000):total;
+  const waiting=state.break_pending||state.focus_pending;   // waiting for the user's tap: clock stands still
+  const remaining=celebrating?0:timing?state.remaining-(state.paused||waiting?0:(performance.now()-receivedAt)/1000):total;
   $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${timing&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
   $('timer-state').textContent=celebrating?'CELEBRATING':state.paused?'PAUSED':timing?mode.toUpperCase():'READY';
-  $('timer-caption').textContent=celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
+  $('timer-caption').textContent=state.break_pending?'Focus done! Tap the robot (or press Start break) to start your break.':state.focus_pending?`Break over. Tap the robot (or press Start focus round ${state.cycle+1}) to lock back in.`:celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
     :`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}`;
   const button=$('timer-main'),icon=element('span','',`pixel-icon ${timing&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
-  const label=celebrating?'Celebrating…':timing?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
+  const label=celebrating?'Celebrating…':state.break_pending?'Start break':state.focus_pending?`Start round ${state.cycle+1}`
+    :timing?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
   button.disabled=celebrating;
   if(button.dataset.label!==label){button.replaceChildren(icon,document.createTextNode(label));button.dataset.label=label;}
   $('focus-tab').classList.toggle('selected',mode==='focus');$('break-tab').classList.toggle('selected',mode==='break');
@@ -180,7 +184,9 @@ function updateTimer(){
   const progress=active?`Cycle ${state.cycle} of ${cycles} · ${durationText(cycles*(focus+rest))} planned`:`${cycles} ${cycles===1?'cycle':'cycles'} · ${durationText(cycles*(focus+rest))} of focus + breaks`;
   if($('study-progress').textContent!==progress)$('study-progress').textContent=progress;
 }
-$('timer-main').addEventListener('click',()=>{if(!state)return;const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
+$('timer-main').addEventListener('click',()=>{if(!state)return;
+  if(state.break_pending||state.focus_pending)return command('robot',{action:'acknowledge'});   // same as a tap
+  const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
 $('timer-settings-open').addEventListener('click',openTimerSettings);
 $('timer-settings-close').addEventListener('click',()=>$('timer-settings-dialog').close());
 $('timer-reset').addEventListener('click',()=>command('timer',{action:'reset'}));
@@ -277,7 +283,7 @@ window.addEventListener('resize',endDrive);
 
 function setView(view){
   if(!['desk','robot','settings'].includes(view))return;
-  endDrive();if(currentView==='robot'&&view!=='robot'&&state)sendDrive('stop');
+  endDrive();   // stops hand-driving if a drive button was held; switching tabs changes nothing else
   currentView=view;document.body.dataset.view=view;
   for(const name of ['desk','robot','settings'])$(`${name}-view`).hidden=name!==view;
   for(const b of document.querySelectorAll('.view-tabs [data-view]'))b.setAttribute('aria-pressed',String(b.dataset.view===view));

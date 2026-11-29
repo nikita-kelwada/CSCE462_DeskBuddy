@@ -129,7 +129,8 @@ class Dashboard:
 
     def _checkpoint(self, now):
         c = self.app.companion
-        between_rounds = c.state == State.CELEBRATION and c.celebrate_then_break
+        # A break still waiting for its tap is saved like the gap between rounds: full length, paused.
+        between_rounds = (c.state == State.CELEBRATION and c.celebrate_then_break) or c.break_pending
         if c.state in (State.FOCUS, State.BREAK) or between_rounds:
             # A completed focus is already recorded. Recover its upcoming break paused
             # rather than losing the series or recording the focus a second time.
@@ -145,9 +146,14 @@ class Dashboard:
         self.last_checkpoint = now
 
     def revoke_drive(self):
+        """Invalidate the phone's manual-drive lease. Only stops the wheels if someone is actually
+        driving by hand: app.drive('stop') also cancels autonomous moves and turns Follow off, which
+        used to kill the back-away at every focus start and silently disable Follow."""
         self.drive_epoch = secrets.token_urlsafe(16)
+        driving = time.monotonic() < self.app.manual_until   # a live hand-drive lease (an old owner may be stale)
         self.drive_owner = None
-        self.app.drive('stop', time.monotonic())
+        if driving:
+            self.app.drive('stop', time.monotonic())
 
     def start(self):
         self.app.start()
@@ -271,8 +277,10 @@ class Dashboard:
                                 'animation':getattr(getattr(getattr(a.display, 'character', None), 'behavior', None), 'animation_name', None)},
                     'drive_epoch': self.drive_epoch,
                     'error': self.error, 'state': a.companion.state.value,
-                    'remaining': a.companion.timer.remaining(now),
-                    'timer_seconds': a.companion.timer.total_seconds,
+                    # a break waiting for its tap shows its full length (timer not running yet)
+                    'remaining': a.companion.break_length() if a.companion.break_pending else a.companion.timer.remaining(now),
+                    'timer_seconds': a.companion.break_length() if a.companion.break_pending else a.companion.timer.total_seconds,
+                    'break_pending': a.companion.break_pending,
                     'paused': a.companion.timer.paused_remaining is not None,
                     'focus_seconds': a.config.focus_seconds, 'break_seconds': a.config.break_seconds,
                     'focus_repeats': a.config.focus_repeats, 'cycle': a.companion.cycle, 'cycles': a.companion.cycles,
@@ -283,6 +291,7 @@ class Dashboard:
                     'phone_coach': a.phone_coach.snapshot(now),
                     'attention': dict(a.attention.snapshot(now), suppressed_by_phone=a.phone_coach.enabled), 'events': list(a.events),
                     'alert': a.companion.alert_active(now),
+                    'focus_pending': a.companion.focus_pending,
                     'follower': a.follower.snapshot(),
                     'autonomy': a.facing.snapshot(now),
                     'water_enabled': a.water_enabled,
@@ -367,7 +376,9 @@ class Dashboard:
                 elif action == 'face':
                     if a.motors.inhibited:
                         raise ValueError('Inspect the surface and reset the safety latch first.')
-                    if not a.facing.request('operator', now, explicit=True):
+                    if a.follower.active and a.follower.mission != 'face':
+                        raise ValueError('The robot is busy with a study-session move. Try again in a moment.')
+                    if not a.face_person('operator', now, explicit=True):
                         raise ValueError('Wait for the facing cooldown before trying again.')
                 elif action == 'park':
                     a.facing.enabled = False
@@ -384,6 +395,7 @@ class Dashboard:
                 self.revoke_drive()
                 coach = a.phone_coach
                 coach.clear_evidence()
+                coach.cancel_motion()        # any setting change parks a check-in move (revoke_drive no longer does)
                 if action == 'toggle':
                     coach.enabled = not coach.enabled
                     coach.snooze_until = 0
@@ -503,7 +515,7 @@ class Dashboard:
                         raise ValueError('Reset the focus session before starting a break.')
                     a.companion.transition(State.BREAK, now)
                     self.revoke_drive()
-                    a.facing.request('break', now)
+                    a.face_person('break', now)
                     a.notify('companion', 'Break session started.')
                 else:
                     raise ValueError('Unknown timer action.')
@@ -569,6 +581,7 @@ class Dashboard:
                         self.revoke_drive()
                     if action == 'follow':
                         a.follow = not previous_follow
+                        a.follow_choice = a.follow          # the user's choice: auto-enable respects it
                         a.follow_blocked = False
                         self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('follow_enabled', int(a.follow)))
                     else:

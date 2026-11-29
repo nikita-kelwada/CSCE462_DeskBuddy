@@ -53,21 +53,30 @@ class UseCaseTests(unittest.TestCase):
         self.assertEqual(self.pet.state, State.CELEBRATION)
         self.pet.update(True, 12)
         self.assertEqual(self.pet.state, State.BREAK)
+        self.assertTrue(self.pet.alert_active(12))
+        self.assertIsNone(self.pet.timer.deadline)                   # break waits for the tap
         self.pet.drain_sounds()
-        self.pet.update(True, 13.6)
-        self.assertEqual(self.pet.drain_sounds(), ['break_alert'])   # reminder repeats
-        self.assertIn('acknowledged', self.pet.tap(2, 14))
-        self.assertFalse(self.pet.alert_active(14))
-        self.pet.update(True, 16)
+        self.pet.update(True, 15.1)
+        self.assertEqual(self.pet.drain_sounds(), ['break_alert'])   # cue repeats every 3 s
+        self.assertIn('acknowledged', self.pet.tap(1, 16))           # one tap is enough
+        self.assertFalse(self.pet.alert_active(16))
+        self.assertAlmostEqual(self.pet.timer.remaining(16), 20)     # ...and starts the break timer
+        self.pet.update(True, 19)
         self.assertNotIn('break_alert', self.pet.drain_sounds())
         self.assertEqual(self.pet.state, State.BREAK)
 
-    def test_break_reminder_gives_up_after_limit(self):
+    def test_break_reminder_slows_down_but_keeps_waiting_for_the_tap(self):
         self.pet.interact('focus', 0)
         self.pet.update(True, 10)
         self.pet.update(True, 12)
-        self.assertTrue(self.pet.alert_active(17.9))
-        self.assertFalse(self.pet.alert_active(18.1))
+        self.pet.drain_sounds()
+        cues = []
+        for t in range(13, 60):
+            self.pet.update(True, t)
+            cues += [t] * self.pet.drain_sounds().count('break_alert')
+        self.assertEqual(cues, [15, 18, 28, 38, 48, 58])              # 3 s apart, then every 10 s
+        self.assertTrue(self.pet.alert_active(60))                    # never starts without the user
+        self.assertEqual(self.pet.state, State.BREAK)
 
     def test_reset_focus_does_not_celebrate(self):
         self.pet.interact('focus', 0)
@@ -94,18 +103,25 @@ class UseCaseTests(unittest.TestCase):
         self.assertEqual((pet.state, pet.cycle, pet.cycles), (State.FOCUS, 1, 2))
         pet.update(True, 10); self.assertEqual(pet.state, State.CELEBRATION)    # each focus still celebrates
         pet.update(True, 12); self.assertEqual(pet.state, State.BREAK)
+        self.assertIn('acknowledged', pet.tap(1, 12))                     # tap starts the break
         pet.update(True, 32)
-        self.assertEqual((pet.state, pet.cycle), (State.FOCUS, 2))              # break -> next focus round
-        self.assertAlmostEqual(pet.timer.remaining(32), 10)
-        pet.update(True, 42); pet.update(True, 44); self.assertEqual(pet.state, State.BREAK)
-        pet.update(True, 64)
+        self.assertEqual((pet.state, pet.focus_pending), (State.BREAK, True))   # break over: wait for a tap
+        self.assertIn('focus_ready', pet.drain_sounds())
+        pet.update(True, 40)
+        self.assertEqual(pet.state, State.BREAK)                                # no tap: still waiting
+        self.assertIn('round 2 of 2', pet.tap(1, 40))                           # tap: lock back in
+        self.assertEqual((pet.state, pet.cycle), (State.FOCUS, 2))
+        self.assertAlmostEqual(pet.timer.remaining(40), 10)
+        pet.update(True, 50); pet.update(True, 52); self.assertEqual(pet.state, State.BREAK)
+        pet.tap(1, 52); pet.update(True, 72)
         self.assertEqual((pet.state, pet.series_completed), (State.CELEBRATION, 1))  # last break: celebrate
-        pet.update(True, 66)
+        pet.update(True, 74)
         self.assertEqual((pet.state, pet.cycle, pet.sessions), (State.IDLE, 0, 2))
 
     def test_single_focus_ends_idle_and_reset_cancels_a_series(self):
         pet = Companion(Config(focus_seconds=10, break_seconds=20, celebration_seconds=2, focus_repeats=1), 0)
-        pet.interact('focus', 0); pet.update(True, 10); pet.update(True, 12); pet.update(True, 32)
+        pet.interact('focus', 0); pet.update(True, 10); pet.update(True, 12)
+        pet.tap(1, 12); pet.update(True, 32)
         self.assertEqual((pet.state, pet.series_completed), (State.IDLE, 0))     # one round: no extra party
         series = Companion(Config(focus_seconds=10, break_seconds=20, focus_repeats=3), 0)
         series.interact('focus', 0)
@@ -125,12 +141,15 @@ class UseCaseTests(unittest.TestCase):
         pet = Companion(c,0);pet.interact('focus',0)
         c.focus_seconds, c.break_seconds, c.focus_repeats = 100,50,3
         pet.update(True,10);pet.update(True,11)
+        pet.tap(1,11)                                   # the break starts on the user's tap
         self.assertEqual(pet.timer.total_seconds,5)
         pet.timer.pause(12)
         self.assertFalse(pet.alert_active(12))
         pet.update(True,100)
         self.assertEqual((pet.state,pet.cycle),(State.BREAK,1))
         pet.timer.resume(100);pet.update(True,104)
+        self.assertEqual((pet.state,pet.focus_pending),(State.BREAK,True))   # next round waits for a tap
+        pet.tap(1,104)
         self.assertEqual((pet.state,pet.cycle,pet.cycles),(State.FOCUS,2,2))
         self.assertEqual(pet.timer.total_seconds,10)
 
@@ -223,6 +242,62 @@ class FollowerTests(unittest.TestCase):
         self.assertNotEqual(self.f.update(body(0.6, .1), reading(1.5, .1), .1), STOP)   # a face this wide = arrived,
         self.assertEqual(self.f.update(body(0.85, .2), reading(1.5, .2), .2), STOP)     # a body only when it fills the frame
         self.assertEqual(self.f.stay, 'reached')
+
+    def test_retreat_backs_away_until_far_edge_or_timeout(self):
+        c = Config(retreat_distance_m=0.75, retreat_max_seconds=4.0)
+        f = Follower(c)
+        f.start('retreat', 0)
+        m = f.update(person(t=0.1), reading(0.3, 0.1), 0.1)
+        self.assertTrue(m.left < 0 and m.right < 0)               # backing straight away
+        self.assertNotEqual(f.update(person(t=.2), reading(0.8, 0.2), 0.2), STOP)   # one far echo: keep going
+        self.assertEqual(f.update(person(t=.3), reading(0.8, 0.3), 0.3), STOP)      # two in a row: done
+        self.assertFalse(f.active)
+        f.start('retreat', 1)
+        self.assertEqual(f.update(person(t=1.1), reading(0.3, 1.1), 1.1, back_edge=True), STOP)   # desk edge
+        self.assertFalse(f.active)
+        f.start('retreat', 2)
+        f.update(person(t=2.1), reading(0.3, 2.1), 2.1)
+        self.assertEqual(f.update(person(t=6.1), reading(0.3, 6.1), 6.1), STOP)    # never far enough: time cap
+        self.assertEqual(f.drain_events()[-1][0], 'retreated')
+
+    def test_face_mission_turns_on_fresh_sightings_until_centred(self):
+        self.f.start('face', 0)
+        m = self.f.update(person(0.6, 0.1), reading(0.4, 0.1), 0.1)
+        self.assertTrue(m.left > 0 > m.right)                     # person right: turn right, in place
+        held = Person(True, 0.6, 1.0, True, False, 0.1, 'person', False)
+        self.assertEqual(self.f.update(held, reading(0.4, 1.0), 1.0), STOP)   # held box: no turn
+        self.assertEqual(self.f.update(person(0.05, 1.5), reading(0.4, 1.5), 1.5), STOP)
+        self.assertFalse(self.f.active)                           # centred: done
+        self.assertEqual(self.f.drain_events()[-1], ('faced', 'Facing you.'))
+        self.f.start('face', 2)
+        self.f.update(person(t=2.1, detected=False), reading(0.4, 2.1), 2.1)
+        self.assertEqual(self.f.update(person(t=10.5, detected=False), reading(0.4, 10.5), 10.5), STOP)
+        self.assertFalse(self.f.active)                           # nobody: gives up
+
+    def test_turns_lengthen_after_a_stall_and_shorten_after_an_overshoot(self):
+        self.f.start('face', 0)
+        first = self.f.update(person(0.6, 0.1), reading(0.4, 0.1), 0.1)
+        first_len = self.f.pulse_until - 0.1
+        self.assertTrue(first.left > 0 > first.right)
+        self.f.update(person(0.6, 2.0), reading(0.4, 2.0), 2.0)      # didn't move: stalled
+        self.assertAlmostEqual(self.f.turn_boost, 1.4)
+        self.assertGreater(self.f.pulse_until - 2.0, first_len)       # so the next turn is longer
+        self.f.update(person(-0.5, 4.0), reading(0.4, 4.0), 4.0)     # swung past the centre
+        self.assertAlmostEqual(self.f.turn_boost, 1.4 * 0.7)
+        for t in range(6, 40, 2):                                     # never beyond the cap
+            self.f.update(person(-0.5, t), reading(0.4, t), t)
+        self.assertLessEqual(self.f.turn_boost, 2.5)
+
+    def test_come_uses_the_distance_sensor_when_the_camera_misses_the_user(self):
+        self.f.start('come', 0)
+        m = self.f.update(person(t=0.1, detected=False), reading(0.8, 0.1), 0.1)
+        self.assertTrue(m.left > 0 and m.right > 0)               # something 0.8 m ahead: drive to it
+        self.assertTrue(self.f.approached)
+        self.assertEqual(self.f.update(person(t=2, detected=False), reading(0.28, 2), 2), STOP)
+        self.assertFalse(self.f.active)                           # at the stop distance: arrived
+        self.assertEqual(self.f.drain_events()[-1][0], 'reached')
+        far = Follower(self.c); far.start('come', 0)
+        self.assertEqual(far.update(person(t=0.1, detected=False), reading(1.6, 0.1), 0.1), STOP)  # too far: look
 
     def test_stops_at_twenty_centimetres(self):
         f = Follower(Config(follow_target_m=0.20))
@@ -371,6 +446,7 @@ class ApplicationTests(unittest.TestCase):
             a.follower.driving = True
             return Motion(.2,.2)
         a.follow = True
+        a.follower.start('come', time.monotonic())     # follow only drives during a study-session mission
         with patch.object(a.follower,'update',side_effect=approach):
             self.tick_for(.03)
             self.assertTrue(a.companion.approaching)
@@ -445,6 +521,157 @@ class ApplicationTests(unittest.TestCase):
         a.camera.snapshot = lambda: Person(True, 0.0, time.monotonic(), True, False, .4, 'person')
         self.tick_for(.2)
         self.assertEqual(a.companion.state, State.GREETING)        # someone at the desk
+
+    def test_follow_is_for_study_sessions_come_at_break_back_away_at_next_round(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())                          # startup safety stop turns follow off
+        a.config.focus_repeats = 2
+        a.follow = True
+        started = []
+        original_start = a.follower.start
+        a.follower.start = lambda mission, now: (started.append(mission), original_start(mission, now))
+        self.tick_for(.05)
+        self.assertIsNone(a.follower.mission)                     # idle: no following around
+        a.companion.interact('focus', time.monotonic())
+        self.tick_for(.45)                                         # focus .2 s -> celebration -> break
+        self.assertEqual(a.companion.state, State.BREAK)
+        self.assertIn('come', started)                             # break: comes over
+        a.came_over = True                                         # (it reached the user)
+        a.follower.stop('reached')
+        a.companion.timer.start(0.01, time.monotonic())
+        self.tick_for(.1)
+        self.assertTrue(a.companion.focus_pending)                 # break over: waits for a tap
+        self.assertEqual(a.companion.state, State.BREAK)
+        a.handle_taps([1], time.monotonic())                       # tap: next round
+        self.tick_for(.03)
+        self.assertEqual((a.companion.state, a.companion.cycle), (State.FOCUS, 2))
+        self.assertEqual(started[-1], 'retreat')                   # ...and it backs out of the way
+        self.assertNotIn('follow', started)
+
+    def test_face_person_button_starts_a_face_turn_without_cooldown(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        self.assertTrue(a.face_person('operator', time.monotonic(), explicit=True))
+        self.assertEqual(a.follower.mission, 'face')
+        a.follower.stop('test')
+        self.assertTrue(a.face_person('operator', time.monotonic(), explicit=True))   # pressed again: ok
+        a.follower.start('come', time.monotonic())
+        self.assertFalse(a.face_person('operator', time.monotonic(), explicit=True))  # busy with a break move
+
+    def test_follow_on_from_first_focus_until_the_user_turns_it_off(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.config.focus_repeats = 2
+        a.follow = False
+        a.companion.interact('focus', time.monotonic())
+        self.tick_for(.03)
+        self.assertTrue(a.follow)                                  # on by default for the session
+        a.follow, a.follow_choice = False, False                   # user turns it off (button)
+        self.tick_for(.45)                                         # focus -> celebration -> waiting break
+        a.companion.acknowledge(time.monotonic())
+        a.companion.timer.start(.01, time.monotonic())
+        self.tick_for(.05)
+        a.companion.start_next_round(time.monotonic())             # round 2 of the same session
+        self.tick_for(.03)
+        self.assertFalse(a.follow)                                 # stays off for this session
+        a.companion.transition(State.IDLE, time.monotonic())
+        self.tick_for(.03)
+        a.companion.interact('focus', time.monotonic())            # a new session
+        self.tick_for(.03)
+        self.assertFalse(a.follow)                                 # ...and later ones: the user said off
+        a.follow, a.follow_choice = True, True                     # user turns it back on
+        a.companion.transition(State.IDLE, time.monotonic())
+        self.tick_for(.03)
+        a.companion.interact('focus', time.monotonic())
+        self.tick_for(.03)
+        self.assertTrue(a.follow)
+
+    def test_back_away_after_any_approach_during_the_break(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.follow = True
+        a.follower.start('come', time.monotonic())
+        a.follower.approached = True                               # drove toward the user
+        self.tick_for(.03)
+        self.assertTrue(a.came_over)
+
+    def test_only_the_follow_button_changes_the_follow_setting(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.follow = True
+        a.follower.start('come', time.monotonic())
+        a.drive('stop', time.monotonic())                          # website stop / tab switch
+        self.assertTrue(a.follow)
+        self.assertFalse(a.follower.active)                        # ...the current move does stop
+        a.drive('up', time.monotonic())                            # hand-driving
+        self.assertTrue(a.follow)
+        a.handle('space', time.monotonic())                        # emergency stop
+        self.assertTrue(a.follow)
+        a.handle('a', time.monotonic())                            # the Follow button
+        self.assertFalse(a.follow)
+
+    def _focus_ready(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.companion.interact('focus', time.monotonic())
+        self.tick_for(.03)
+        return a
+
+    def test_phone_check_in_uses_follow_moves_then_backs_away(self):
+        a = self._focus_ready()
+        a.phone_coach.enabled = a.phone_coach.allow_approach = True
+        a.phone_coach.focusing = True
+        a._phone_checkin_moves(Motion(.3, .3), time.monotonic())     # coach asks for a check-in
+        self.assertEqual((a.follower.mission, a.phone_checkin, a.checkin_kind), ('come', True, 'phone'))
+        a.came_over = True                                           # it drove over to the user
+        a.follower.stop('reached')
+        a._phone_checkin_moves(STOP, time.monotonic())
+        self.assertIsNotNone(a.checkin_back_at)                      # stays a moment...
+        a.checkin_back_at = time.monotonic()
+        a._phone_checkin_moves(STOP, time.monotonic())
+        self.assertEqual(a.follower.mission, 'retreat')              # ...then backs away
+        self.assertFalse(a.phone_checkin)
+
+    def test_coach_turns_use_the_follow_face_move(self):
+        a = self._focus_ready()
+        a._phone_checkin_moves(Motion(.3, -.3), time.monotonic())
+        self.assertEqual(a.follower.mission, 'face')
+
+    def test_tap_during_a_phone_check_in_backs_it_away(self):
+        a = self._focus_ready()
+        a.phone_coach.enabled = a.phone_coach.focusing = True
+        self.assertTrue(a.start_checkin('phone', time.monotonic()))
+        self.assertEqual(a.follower.mission, 'come')
+        a.came_over = True
+        a.follower.stop('reached')
+        a._phone_checkin_moves(STOP, time.monotonic())
+        started = []
+        original_start = a.follower.start
+        a.follower.start = lambda mission, now: (started.append(mission), original_start(mission, now))
+        a.handle_taps([1], time.monotonic())                         # 'I'm locking in'
+        self.tick_for(.03)
+        self.assertEqual(started, ['retreat'])                       # backs away (may finish at once: 0.9 m)
+
+    def test_desk_edge_stops_a_check_in_without_backing_up(self):
+        a = self._focus_ready()
+        a.phone_coach.enabled = a.phone_coach.focusing = True
+        a.start_checkin('phone', time.monotonic())
+        a.came_over = True
+        a.motors.front_edge = True
+        a._phone_checkin_moves(STOP, time.monotonic())
+        self.assertFalse(a.follower.active)
+        self.assertFalse(a.phone_checkin)
+
+    def test_tap_starts_the_waiting_break(self):
+        a = self.app
+        a.companion.interact('focus', time.monotonic())
+        self.tick_for(.45)
+        self.assertEqual((a.companion.state, a.companion.break_pending), (State.BREAK, True))
+        self.assertIsNone(a.companion.timer.deadline)              # not counting down yet
+        a.sensors.set(tap=True)
+        self.tick_for(.03)
+        self.assertFalse(a.companion.break_pending)
+        self.assertGreater(a.companion.timer.remaining(time.monotonic()), 4)
 
     def test_follow_comes_over_when_break_starts(self):
         a = self.app

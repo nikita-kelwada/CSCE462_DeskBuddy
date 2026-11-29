@@ -18,7 +18,10 @@ class RecoveryTests(unittest.TestCase):
             # Advance through one focus, celebration and break without waiting in real time.
             end=pet.timer.deadline
             pet.update(True,end);pet.update(True,end+first.app.config.celebration_seconds)
+            pet.acknowledge(end+first.app.config.celebration_seconds)   # tap: break starts
             pet.update(True,pet.timer.deadline)
+            self.assertTrue(pet.focus_pending)          # next round waits for the user's tap
+            pet.start_next_round(time.monotonic())
             first.session_seconds=30
             self.assertEqual((pet.state,pet.cycle),(State.FOCUS,2))
             pet.timer.start(29,time.monotonic())

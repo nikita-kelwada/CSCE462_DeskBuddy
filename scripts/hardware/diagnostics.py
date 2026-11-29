@@ -93,9 +93,9 @@ TAP_MAX_THRESHOLD = 0.8            # never require more than this (so normal tap
 
 # camera / follow mode
 CAM_W, CAM_H = 640, 360            # 16:9 like the IMX708 sensor (full view). Bigger = finds people further away
-CAM_ROTATE_180 = False             # True if the camera is mounted upside down
+CAM_ROTATE_180 = True              # True if the camera is mounted upside down (it is: checked 2026-11-29)
 CAM_MIRROR = False                 # flips the image left/right (only affects steering + saved images)
-TURN_INVERT = False                # only used if the automatic steering check can't decide
+TURN_INVERT = True                 # only used if the automatic steering check can't decide (matches the robot)
 FOLLOW_TARGET_CM = 25              # stop when the HC-SR04 reads closer than this
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
 PERSON_CLOSE_FRAC = 0.8            # ...or when a whole-body PERSON box fills this much of the frame width
@@ -103,9 +103,15 @@ CENTER_DEADBAND = 0.35             # detect mode only: LEFT / CENTER / RIGHT lab
 FOLLOW_SPEED = 1.0                 # motor power during follow moves (0-1)
 KICK_TIME = 0.2                    # s of full power at the start of each move to break static friction
                                    #   (0.12 was too short on the weak 5 V motor supply)
-TURN_PULSE = 0.45                  # s per steering nudge when the person is at the image edge
-TURN_PULSE_MIN = 0.30              # s per nudge when they're just off-center (scaled in between); under ~0.3 s
-                                   #   only clicks the motors on the 5 V supply
+TURN_PULSE = 0.40                  # s per steering nudge when the person is at the image edge
+TURN_PULSE_MIN = 0.22              # s per nudge when they're just off-center (scaled in between)
+# Adaptive turn length (same as the project's follow.py): on the weak 5 V supply most turns didn't
+# rotate the robot and fixed long ones overshot. The next fresh sighting after a turn shows what it
+# did: no movement -> next turns longer, swung past the centre -> shorter.
+TURN_BOOST_MIN, TURN_BOOST_MAX = 0.6, 2.5
+TURN_BOOST_UP, TURN_BOOST_DOWN = 1.4, 0.7
+TURN_NO_MOVE = 0.06                # |change in x| below this after a turn = the robot didn't rotate
+TURN_CENTRED = 0.15                # past the centre by more than this after a turn = overshoot
 STALE_DRIVE = 0.6                  # s driving without a NEW detection (tracker only holding the box) -> stop and look
 SEARCH_PULSE = 0.35                # s per search step (shorter only clicks the motors on the 5 V supply)
 SEARCH_SETTLE = 0.6                # s to wait after a search step (autofocus/exposure catch up) before looking
@@ -150,7 +156,7 @@ YUNET_SCORE = 0.6                  # YuNet confidence needed (lower = finds more
 # Whole-body person detector (NanoDet-Plus, OpenCV Zoo, Apache-2.0): finds you whether or not your face
 # is visible. Main detector when the file is next to this script; YuNet is then only a close-up fallback.
 PERSON_MODEL = str(ROOT / "assets" / "models" / "person_detection_nanodet_2022nov.onnx")
-PERSON_SCORE = 0.4                 # NanoDet confidence needed for a person box
+PERSON_SCORE = 0.35                # NanoDet confidence needed for a person box (0.4 missed close/seated users)
 CAM_EXPOSURE_EV = 0.7              # brighten the camera (-8..8, 0 = normal); helps underexposed faces
 CONTRAST_RETRY = True              # no face found -> retry on a contrast-boosted copy (CLAHE) - only while searching
 CV_THREADS = 2                     # CPU cores OpenCV may use; leave the rest for smooth motor PWM
@@ -1105,11 +1111,26 @@ def run_follow():
     t_end = time.time() + FOLLOW_SECONDS
     sfx("meow")
 
+    turn = {"boost": 1.0, "from": None}   # learned turn-length multiplier, x when the last turn started
+
+    def learn_turn(off):
+        """Fresh sighting after a turn: adapt the turn length to what that turn actually did."""
+        before, turn["from"] = turn["from"], None
+        if before is None:
+            return
+        if before * off < 0 and abs(off) > TURN_CENTRED:
+            turn["boost"] = max(TURN_BOOST_MIN, turn["boost"] * TURN_BOOST_DOWN)
+            print(f"\n[turn overshot {before:+.2f} -> {off:+.2f}: turns x{turn['boost']:.2f}]")
+        elif abs(off - before) < TURN_NO_MOVE:
+            turn["boost"] = min(TURN_BOOST_MAX, turn["boost"] * TURN_BOOST_UP)
+            print(f"\n[turn didn't move the robot: turns x{turn['boost']:.2f}]")
+
     def face_turn(off):
-        """Small turn in place toward the person."""
-        t = TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * min(1.0, (abs(off) - FACE_DEADBAND) / (1 - FACE_DEADBAND))
+        """Small turn in place toward the person (length scaled by the learned boost)."""
+        t = TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * min(1.0, max(0.0, abs(off) - FACE_DEADBAND) / (1 - FACE_DEADBAND))
         l, r = toward_left if off < 0 else (-toward_left[0], -toward_left[1])
-        pulse(l, r, t)
+        turn["from"] = off
+        pulse(l, r, t * turn["boost"])
         trk.__init__()
         trk.hits = CONFIRM_FRAMES - 1
 
@@ -1192,6 +1213,7 @@ def run_follow():
                 last_off, lost_turned = off, False
                 if raw:
                     last_fresh = now
+                    learn_turn(off)
                 # remember which side they were on: if lost, search that way first
                 l0, r0 = toward_left if off < 0 else (-toward_left[0], -toward_left[1])
                 search_dir[0] = 1 if (l0, r0) == (1, -1) else -1

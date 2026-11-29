@@ -23,7 +23,7 @@ class FacingController:
     def request(self, trigger, now, *, explicit=False):
         if not self.enabled and not explicit:
             return False
-        if now - self.last_started < self.config.auto_turn_cooldown:
+        if not explicit and now - self.last_started < self.config.auto_turn_cooldown:   # button: no wait
             self.reason = 'Waiting between facing turns'
             return False
         self.last_started = now

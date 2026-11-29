@@ -4,6 +4,10 @@ Call update() every control tick; it returns the Motion to command. Missions:
   'follow'  keep finding/facing/approaching the person (greeting / idle / waiting)
   'come'    break started: drive to the person, stop at follow_target_m (or a big face)
   'wiggle'  celebration dance: a few short turns in place
+  'face'    Face person button / auto facing: turn in place toward the person (fresh sightings
+            only, short pulses) until they are centred; give up after FACE_TIMEOUT
+  'retreat' next focus round started: back straight away from the user until the distance sensor
+            reads retreat_distance_m (twice in a row), a back edge, or retreat_max_seconds
 
 Start of 'follow' / 'come': look straight ahead first. If nobody is there, peek: turn left, look,
 turn right past centre, look, return to centre. Only then the full step-by-step search. Seeing
@@ -25,9 +29,14 @@ trace = logging.getLogger('follow.trace')   # per-frame decisions -> data/follow
 trace.propagate = False
 
 # timing / thresholds from diagnostics.py
-TURN_PULSE = 0.45        # s per steering nudge when the person is at the image edge
-TURN_PULSE_MIN = 0.30    # s per nudge when just off-center. Includes the kick (kick_seconds): on the
-                         # 5 V motor supply nudges under ~0.3 s only click the motors, the robot doesn't turn.
+TURN_PULSE = 0.40        # s per steering nudge when the person is at the image edge
+TURN_PULSE_MIN = 0.22    # s per nudge when just off-center. Includes the kick (kick_seconds).
+# Adaptive turn length (the follow log: 79% of turns didn't rotate the robot on the weak 5 V motor
+# supply, and fixed long turns overshot when they did). After each turn the next FRESH sighting
+# shows what it did: no movement -> next turns longer; swung past the centre -> shorter.
+TURN_BOOST_MIN, TURN_BOOST_MAX = 0.6, 2.5
+TURN_BOOST_UP, TURN_BOOST_DOWN = 1.4, 0.7
+TURN_NO_MOVE = 0.06      # |change in x| below this after a turn = the robot didn't rotate
 SEARCH_PULSE = 0.35      # s per search step (shorter only clicks the motors on the 5 V supply)
 SEARCH_SETTLE = 0.6      # s to let autofocus/exposure settle after a search step
 FACE_SETTLE = 0.25
@@ -39,6 +48,11 @@ PEEK = ((-1, PEEK_LOOKS), (1, 0), (1, PEEK_LOOKS), (-1, 0))
 STEER_GAIN = 2.0         # how hard to curve per unit of image offset (x = -1 left edge .. +1 right edge)
 STEER_MAX = 0.8          # inside wheel never fully stops (one wheel alone can't pivot this robot)
 TURN_SLOWDOWN = 0.5      # forward speed drops by up to this fraction while curving, so the turn wins
+FACE_TIMEOUT = 8.0        # 'face' mission: stop trying after this long (nobody to face)
+FACE_CENTRED = 0.15       # 'face' mission: done when the person is this close to the image centre
+SONAR_PERSON_M = 1.0      # 'come': camera sees nobody but something is this close straight ahead =
+                          # the user (the camera often misses someone sitting close); drive to it
+SONAR_STEP = 0.4          # s per forward step in that case
 STALE_DRIVE = 0.6        # s of driving without a NEW detection (tracker only holding the old box) -> stop
                          # and look: the detector misses blurry frames while moving
 LOST_TURN_X = 0.3        # lost them while driving, last seen this far off-centre: turn that way at once
@@ -62,6 +76,8 @@ class Follower:
         self.status = 'parked'
         self.events = []          # (kind, message) for the activity feed / sounds
         self.queue = deque()
+        self.turn_boost = 1.0     # learned turn-length multiplier: kept across missions (same robot/surface)
+        self.turn_from_x = None   # x when the last turn started; judged at the next fresh sighting
         self._reset(0.0)
 
     def _reset(self, now):
@@ -93,7 +109,7 @@ class Follower:
         return self.mission is not None
 
     def start(self, mission, now):
-        if mission not in ('follow', 'come', 'wiggle'):
+        if mission not in ('follow', 'come', 'wiggle', 'retreat', 'face'):
             raise ValueError('Unknown follow mission')
         if self.mission == mission:
             return
@@ -102,6 +118,7 @@ class Follower:
         self.status = mission
         if mission in ('follow', 'come'):
             self.peek = list(PEEK)
+        self.retreat_started, self.retreat_stamp, self.retreat_far = now, None, 0
         if mission == 'wiggle':
             s = self.config.follow_speed
             for motion, seconds in ((Motion(-s, s), .15), (Motion(s, -s), .3), (Motion(-s, s), .3), (Motion(s, -s), .15)):
@@ -138,6 +155,22 @@ class Follower:
         s = self.config.follow_speed
         turn = Motion(s, -s) if direction > 0 else Motion(-s, s)
         return Motion(-turn.left, -turn.right) if self.config.turn_invert else turn
+
+    def _turn(self, x, base, settle, now):
+        """Turn in place toward image offset x for `base` seconds scaled by the learned boost."""
+        self.turn_from_x = x
+        return self._pulse(self._toward(x), base * self.turn_boost, settle, now)
+
+    def _learn_turn(self, x):
+        """Fresh sighting after a turn: adapt the turn length to what that turn actually did."""
+        before, self.turn_from_x = self.turn_from_x, None
+        if before is None:
+            return
+        if before * x < 0 and abs(x) > FACE_CENTRED:                  # swung past the centre
+            self.turn_boost = max(TURN_BOOST_MIN, self.turn_boost * TURN_BOOST_DOWN)
+        elif abs(x - before) < TURN_NO_MOVE:                           # didn't rotate (stalled)
+            self.turn_boost = min(TURN_BOOST_MAX, self.turn_boost * TURN_BOOST_UP)
+        log.info('turn %+.2f -> %+.2f: next turns x%.2f', before, x, self.turn_boost)
 
     def _toward(self, x):
         """Wheel command that turns toward a person at image offset x."""
@@ -185,6 +218,11 @@ class Follower:
         if self.mission == 'wiggle':
             self.stop('celebrated')
             return STOP
+        if self.mission == 'retreat':
+            return self._retreat(reading, now, back_edge)
+        if self.mission == 'face' and now - self.retreat_started >= FACE_TIMEOUT:
+            self._finish('faced', 'Could not see anyone to face; parked.')
+            return STOP
         if front_edge and back_edge:
             self.status = 'lifted'
             self.driving = False
@@ -224,9 +262,28 @@ class Follower:
             distance = reading.distance_m
         target = self.config.follow_target_m
 
+        if self.mission == 'face':
+            return self._face(person, now)
         if person.detected:
             return self._seen(person, distance, target, now, front_edge)
         return self._unseen(distance, now)
+
+    def _face(self, person, now):
+        """Turn in place toward the person; never drives. Turns only on fresh sightings."""
+        if now - self.retreat_started >= FACE_TIMEOUT:      # retreat_started = mission start time
+            self._finish('faced', 'Could not see anyone to face; parked.')
+            return STOP
+        if not person.detected or not person.fresh:
+            self.status = 'looking for you'
+            return STOP
+        self._learn_turn(person.x)
+        if abs(person.x) <= FACE_CENTRED:
+            self._finish('faced', 'Facing you.')
+            return STOP
+        self.status = 'facing'
+        strength = min(1.0, abs(person.x) / (1 - FACE_CENTRED))
+        return self._turn(person.x, TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * strength,
+                           FACE_SETTLE, now)
 
     def _seen(self, person, distance, target, now, front_edge):
         x = person.x
@@ -241,6 +298,8 @@ class Follower:
         if person.fresh:
             self.last_fresh = now
         self.search_dir = -1 if x < 0 else 1
+        if person.fresh:
+            self._learn_turn(x)
         if not person.fresh:
             # The tracker is only holding an old box (the detector missed this frame). Never turn
             # on it: the follow log showed repeated turns on a held box spinning right past the
@@ -264,7 +323,7 @@ class Follower:
             if abs(x) > FACE_DEADBAND:
                 self.status = 'facing'
                 strength = min(1.0, (abs(x) - FACE_DEADBAND) / (1 - FACE_DEADBAND))
-                return self._pulse(self._toward(x), TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * strength,
+                return self._turn(x, TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * strength,
                                    FACE_SETTLE, now)
             self.status = 'facing you'
             if self.mission == 'come':
@@ -288,11 +347,33 @@ class Follower:
         if abs(x) > TURN_IN_PLACE_X:
             self.status = 'turning to you'
             strength = min(1.0, (abs(x) - FACE_DEADBAND) / (1 - FACE_DEADBAND))
-            return self._pulse(self._toward(x), TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * strength,
+            return self._turn(x, TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * strength,
                                FACE_SETTLE, now)
         self.drive_motion = self._curve(x)
         self.driving = self.approached = True
         self.status = 'driving'
+        return self.drive_motion
+
+    def _retreat(self, reading, now, back_edge):
+        """Back straight away from the user (the sonar faces them) so the robot isn't in their space."""
+        if back_edge:
+            self._finish('retreated', 'Backed away as far as the desk edge allows.')
+            return STOP
+        if now - self.retreat_started >= self.config.retreat_max_seconds:
+            self._finish('retreated', 'Backed away: out of your space.')
+            return STOP
+        distance = reading.distance_m if reading.valid else None
+        if distance is not None and math.isfinite(distance) and reading.timestamp != self.retreat_stamp:
+            self.retreat_stamp = reading.timestamp
+            # Two NEW readings in a row: one noisy echo (often 'no echo' = max range) can't end it early.
+            self.retreat_far = self.retreat_far + 1 if distance >= self.config.retreat_distance_m else 0
+            if self.retreat_far >= 2:
+                self._finish('retreated', f'Backed away to {distance:.2f} m: out of your space.')
+                return STOP
+        self.status = 'backing away'
+        self.driving = True
+        s = self.config.follow_speed
+        self.drive_motion = Motion(-s, -s)
         return self.drive_motion
 
     def _close_frac(self, person):
@@ -309,12 +390,24 @@ class Follower:
 
     def _unseen(self, distance, now):
         was_driving, self.driving = self.driving, False
+        if (self.mission == 'come' and self.stay is None and distance is not None
+                and distance < SONAR_PERSON_M):
+            # Camera misses the user but the distance sensor sees them straight ahead: go to them.
+            target = self.config.follow_target_m
+            if distance <= target + 0.05:
+                self.stay, self.stay_since = 'reached', now
+                self._finish('reached', 'Here I am!')
+                return STOP
+            self.approached = True
+            self.status = 'approaching (distance sensor)'
+            s = self.config.follow_speed
+            return self._pulse(Motion(s, s), SONAR_STEP, FACE_SETTLE, now)
         if (self.stay is None and self.approached and not self.lost_turned
                 and abs(self.last_x) > LOST_TURN_X and (was_driving or now - self.last_seen <= LOST_TIMEOUT)):
             # they slid out of the side of the frame while we drove: turn that way now, don't wait
             self.lost_turned = True
             self.status = 'turning to you'
-            return self._pulse(self._toward(self.last_x), TURN_PULSE, SEARCH_SETTLE, now)
+            return self._turn(self.last_x, TURN_PULSE, SEARCH_SETTLE, now)
         if self.stay is None and self.approached and now - self.last_seen > LOST_TIMEOUT:
             if distance is not None and distance < LOST_NEAR_M:
                 # camera lost them but something is right ahead: they're just too close to see
