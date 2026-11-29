@@ -1,4 +1,4 @@
-# Mobile Holographic Desk Companion
+# Deskbuddy
 
 > **New here?** Follow [docs/SETUP_STEPS.md](docs/SETUP_STEPS.md) (simulation → camera → full robot).
 > How the integrated robot works: [docs/DESKBUDDY.md](docs/DESKBUDDY.md).
@@ -51,12 +51,14 @@ The second command writes a reproducible software-only report under
 
 ## Web control panel
 
-The web app now uses a pixel-style interface matching the cat assets. **Desk**
+The web app uses a pixel-style interface matching the cat assets. **Focus**
 contains tasks and focus sessions; **Robot** contains movement and sensors;
-**Settings** contains sound, the separate LED window and reminder preferences.
-Task names/projects can be edited. The LED window can be opened/closed from the
-app; closing it leaves the timer and speaker running. No pet animation or camera
-preview appears in the browser. See [web app guide](docs/WEB_APP.md).
+**Settings** contains sound, presence reminders and automatic facing.
+Task names/projects can be edited. Start the separate cat display with `--display`.
+The screen is mounted vertically facing the user directly; no reflector is used.
+Tasks, sessions and preferences are stored in a local SQLite database on the
+controller. No pet animation or camera preview appears in the browser.
+See [web app guide](docs/WEB_APP.md).
 
 ## Robot control app
 
@@ -553,7 +555,7 @@ browser check above; it refuses hardware mode.
 The physical configuration requirements above still apply. This interface does
 not bypass missing hardware, cliff monitoring, range validation, or rear coverage.
 
-Timer lengths are editable on Desk in minutes or seconds. For a quick simulation,
+Timer lengths are editable on Focus in minutes or seconds. For a quick simulation,
 set focus to 10 seconds and break to 5 seconds, save, then start. The separate
 LED countdown and cat reactions use the same controller state; see
 [web controls](docs/WEB_APP.md#quick-focus-and-break-test).

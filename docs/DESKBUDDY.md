@@ -66,8 +66,8 @@ Taps are ignored while the speaker plays or the wheels move, because both shake 
 2. **Straight driving**: trims are `left_trim` / `right_trim` (from `test_ev.py`: 1.0 / 0.74).
 3. **Cliff sensors**: the web Robot tab shows each sensor. On the first integration check
    `front_right` read *edge* while the others read table: check its height/angle.
-4. **Hologram orientation**: Settings tab → mirror / rotate until the reflected cat and the
-   countdown read correctly through the acrylic (saved automatically).
+4. **Display orientation**: the screen is vertical and faces the user directly. Keep
+   `mirror: false`; set `rotate_180` in the configuration only if mounting requires it.
 5. **Volume**: Settings tab (cat sounds use the Pi 3.5 mm jack, `audio_device`).
 
 ## Files added for the integration

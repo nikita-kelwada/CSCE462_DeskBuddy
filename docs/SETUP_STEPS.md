@@ -22,8 +22,8 @@ The three ways to start it (pick one, never two at the same time):
 | `python3 web_app.py --live-camera --config config.deskbuddy.json --display --sound --host lan` | Camera only. Wheels and sensors are simulated, so it can't move. |
 | `scripts/start_deskbuddy.sh` | **Everything**: motors, cliff sensors, distance sensor, taps, camera, cat sounds. |
 
-* `--display` shows the cat **fullscreen** on the Pi's screen (**Esc** on the Pi closes it; the
-  **Open LED screen** button in the app opens it again; add `--windowed` for a normal window).
+* `--display` shows the cat **fullscreen** on the Pi's screen (**Esc** on the Pi closes it; restart the controller
+  with `--display` to reopen it; add `--windowed` for a normal window).
 * `--host lan` lets your phone connect. Without it only the Pi's own browser can open the app.
 * It keeps running while the terminal stays open. **Ctrl+C** in that terminal stops it.
   (Once autostart is set up in step 6 you don't need a terminal at all.)
@@ -70,9 +70,9 @@ Open the app on your phone (above). Short timers: focus = 20 s, break = 5 s.
 
 | Tab | What is there |
 |---|---|
-| **Desk** | Focus timer (25/45/60 min or **Custom** for any 1–120 min, **Start focus**, **Reset**, **Got it, taking a break**), tasks, recent sessions, **Open LED screen** |
-| **Robot** | **Stop robot**, **Reset safety**, arrow pad (hold to drive), wheel power, **Face person**, **Park**, **Follow person**, sensor readings, **Simulation controls** (tap to expand), **Robot activity** log |
-| **Settings** | Volume, LED screen (mirror / rotate for the acrylic), presence reminders, automatic facing |
+| **Focus** | Focus timer (25/45/60 min or **Custom** for any 1–120 min, **Start focus**, **Reset**, **Got it, taking a break**), tasks, recent sessions |
+| **Robot** | **Stop robot**, **Reset safety**, arrow pad (hold to drive at fixed power), **Face person**, **Park**, **Follow person**, sensor readings, **Simulation controls** (tap to expand), **Robot activity** log |
+| **Settings** | Volume, presence reminders, automatic facing |
 
 **Robot activity** (Robot tab) shows what the robot decided and why. Keep an eye on it.
 
@@ -86,9 +86,9 @@ Expand **Robot → Simulation controls**; most steps use those buttons. Watch th
 | 2 | **Greeting** | Press **Person present / absent** again (person returns) | Cat hops, "Welcome back!", sparkles, trill sound |
 | 3 | **Idle / sleep** | Person absent, don't touch anything for ~60 s | Sleeping cat with Z's. **Person present** wakes it with a greeting |
 | 4 | **Tap** | **Tap input**, **Double tap**, **Triple tap** | 1 = hearts (happy), 2 = stars (excited), 3 = hearts + purr. Tap while asleep = "!" (surprised) and it wakes up |
-| 5 | **Focus companion** | Desk → **Start focus** | Cat reads a book (pages turn), countdown top-right |
+| 5 | **Focus companion** | Focus → **Start focus** | Cat reads a book (pages turn), countdown top-right |
 | 6 | **Session completion** | Wait for the 20 s focus to end | Confetti, stars, "Session complete!" |
-| 7 | **Break reminder** | Right after the celebration | "Break time!", blinking "!", repeating mew, **Got it, taking a break** appears on the Desk tab. Press it (or **Double tap**): reminder stops, "Stretch & rest your eyes" |
+| 7 | **Break reminder** | Right after the celebration | "Break time!", blinking "!", repeating mew, **Got it, taking a break** appears on the Focus tab. Press it (or **Double tap**): reminder stops, "Stretch & rest your eyes" |
 | 8 | **Focus check-in** | Start focus, press **Face signal on / off** (face hidden), wait ~3 s | "Still there?" + activity log entry. **Double tap** during focus snoozes check-ins for 5 min |
 
 ### Movement and safety (simulated wheels)
@@ -161,12 +161,12 @@ Connect your phone (section 0), then in order:
    but reversing still works. Same for the back.
 5. **Follow**: **Follow person**. It searches in small turns, curves toward you, stops ~25 cm
    away, and turns to face you if you move sideways.
-6. **Full session**: Desk → **Custom** → 1 → **Set** for a quick test →
+6. **Full session**: Focus → **Custom** → 1 → **Set** for a quick test →
    **Start focus**. It stays parked during focus, celebrates, then reminds you to take a break
    until you double tap. With **Follow person** on it also wiggles and drives over to you.
-7. **Hologram**: look at the cat through the acrylic. If the countdown reads backwards or upside
-   down: **Settings → LED screen → Mirror for the acrylic reflector** and/or **Rotate output 180°**
-   (saved). Set the volume with **Settings → Robot volume** / **Test beep on robot**.
+7. **Display**: view the vertical screen directly. Keep `mirror: false`; if mounted upside
+   down, set `rotate_180: true` in the controller configuration.
+   Set the volume with **Settings → Robot volume** / **Test beep on robot**.
 
 ---
 
@@ -200,13 +200,13 @@ its address, open that on the phone.
 
 | Problem | Fix |
 |---|---|
-| Nothing on the Pi screen | Was `--display` in the command? Check the terminal for errors. **Open LED screen** in the app opens it again |
+| Nothing on the Pi screen | Was `--display` in the command? Check the terminal for errors; restart the controller with `--display` to reopen it |
 | The robot doesn't react to anything | `--demo` is simulation only. Use `scripts/start_deskbuddy.sh` for the real robot |
 | Phone can't open the page | `--host lan` in the command? `http://`, not `https://`? Same Wi-Fi? Apartment/campus Wi-Fi may block it: use your phone's hotspot. Tap the robot 4 times for its current address |
 | "Address already in use" | Another copy is running (maybe the autostarted one): `pkill -f web_app.py` |
 | "Camera is busy" | Another program has the camera: `pkill -f web_app.py`, `pkill -f test_ev.py` |
 | Screen is portrait / upside down | Section 1 |
-| Cat or text backwards through the acrylic | Settings → LED screen → Mirror / Rotate |
+| Cat or text backwards on the screen | Use `mirror: false` for the direct-facing display; check `rotate_180` in the configuration |
 | Wheels won't move | Read the reason on the Robot tab. A cliff on *edge* blocks that direction; **Stop robot** needs **Reset safety** |
 | Wheels hum but don't turn | Raise `min_duty` or `kick_seconds` in `config.deskbuddy.json` |
 | Robot turns away from you when following | Flip `turn_invert` |

@@ -69,18 +69,6 @@ function accept(next){
   $('robot-volume-value').textContent=`${Math.round(audio.volume*100)}%`;
   $('test-robot-sound').disabled=!audio.available;
   $('robot-audio-status').textContent=audio.available?'Speaker ready':'Speaker unavailable. Check the robot audio output.';
-  const display=next.display||{enabled:false,requested:false,mirror:false,rotate_180:false};
-  const pending=display.enabled!==display.requested;
-  $('display-status').textContent=pending?'OPENING…':display.enabled?'OPEN':'CLOSED';
-  $('display-toggle').textContent=pending?'Updating…':display.enabled?'Close LED screen':'Open LED screen';$('display-toggle').disabled=pending;
-  $('desk-display-open').textContent=display.enabled?'Close LED screen':'Open LED screen';$('desk-display-open').disabled=pending;
-  $('desk-display-status').textContent=display.enabled?'LED screen open':'LED screen closed';$('desk-display-dot').style.background=display.enabled?'#9baf7d':'#c4b69d';
-  $('display-error').hidden=!display.error;$('display-error').textContent=display.error||'';
-  if(document.activeElement!==$('display-mirror'))$('display-mirror').checked=display.mirror;
-  if(document.activeElement!==$('display-rotate'))$('display-rotate').checked=display.rotate_180;
-  $('cat-animation').textContent=display.animation?display.animation.replaceAll('_',' '):display.enabled?'Starting…':'Screen closed';
-  $('companion-state').textContent=next.state.charAt(0).toUpperCase()+next.state.slice(1);
-  $('robot-rest').dataset.robot=next.state==='sleeping'?'wake':'sleep';$('robot-rest').textContent=next.state==='sleeping'?'Wake':'Sleep';
   const attention=next.attention;
   const attentionStatus=!attention.enabled?'off':next.state!=='focus'?'standby':next.paused?'paused':attention.snooze_seconds>0?'snoozed':attention.status==='off'?'standby':attention.status;
   const titles={standby:'Focus session inactive',visible:'Face in view',not_visible:'Face out of view',away:'Person out of view',unknown:'Detection unavailable',paused:'Focus paused',snoozed:'Reminders snoozed',off:'Reminders disabled'};
@@ -203,8 +191,6 @@ $('robot-volume').addEventListener('input',()=>$('robot-volume-value').textConte
 $('robot-volume').addEventListener('change',()=>command('audio',{action:'volume',volume:Number($('robot-volume').value)/100}));
 $('mute-robot').addEventListener('click',()=>command('audio',{action:'volume',volume:0}));
 $('test-robot-sound').addEventListener('click',async()=>{if(await command('audio',{action:'test'}))message('Test beep sent to the robot speaker.');});
-for(const id of ['display-toggle','desk-display-open'])$(id).addEventListener('click',()=>command('display',{action:state?.display?.requested?'close':'open'}));
-$('display-mirror').addEventListener('change',()=>command('display',{action:'settings',mirror:$('display-mirror').checked}));$('display-rotate').addEventListener('change',()=>command('display',{action:'settings',rotate_180:$('display-rotate').checked}));
 function chime(){
   if(!$('browser-sound').checked||!audioContext)return;const now=audioContext.currentTime;
   for(const [offset,frequency]of [[0,659],[.15,880]]){const oscillator=audioContext.createOscillator(),gain=audioContext.createGain();oscillator.frequency.value=frequency;gain.gain.setValueAtTime(0,now+offset);gain.gain.linearRampToValueAtTime(.08,now+offset+.02);gain.gain.exponentialRampToValueAtTime(.001,now+offset+.14);oscillator.connect(gain);gain.connect(audioContext.destination);oscillator.start(now+offset);oscillator.stop(now+offset+.15);}

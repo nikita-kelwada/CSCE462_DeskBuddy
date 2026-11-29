@@ -194,4 +194,5 @@ class PetAnimationBehavior:
         # a backlog of random behaviours or iterate through thousands of frames.
 
     def draw(self, surface, *, scale=4, mirror=False, center=None):
-        return self.manager.draw(surface, scale=scale, mirror=mirror, center=center)
+        return self.manager.draw(surface, scale=scale, mirror=mirror, center=center,
+                                 center_visible=True)

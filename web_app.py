@@ -656,6 +656,8 @@ class Handler(BaseHTTPRequestHandler):
                  '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
                  '/style.css': ('style.css', 'text/css; charset=utf-8')}
         files['/fonts/PixelifySans.ttf'] = ('fonts/PixelifySans.ttf','font/ttf')
+        if path == '/cat-logo.png':
+            return self.send(200,(ROOT/'CatMegaFree'/'MochiFree'/'Idle.png').read_bytes(),'image/png')
         if path == '/ui-atlas.png':
             return self.send(200,(ROOT/'CatMegaFree'/'CatUIFree'/'free.png').read_bytes(),'image/png')
         files['/robot'] = ('index.html', 'text/html; charset=utf-8')

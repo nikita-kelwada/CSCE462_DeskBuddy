@@ -111,16 +111,16 @@ try{
   await evaluate("document.getElementById('timer-main').click()");await until('!state.paused','Focus resumes');
   await shot('desk-desktop.png');
   await evaluate("document.getElementById('timer-reset').click()");await until("state.state==='idle'",'Focus resets');
-  // Audio and actual LED lifecycle through the settings view.
+  // Speaker controls stay in Settings; display lifecycle is managed by the controller API.
   await view('settings');
   await evaluate("document.getElementById('robot-volume').value=12;document.getElementById('robot-volume').dispatchEvent(new Event('input'));document.getElementById('robot-volume').dispatchEvent(new Event('change'))");
   await until('state.audio.volume===.12','Volume saved');
   if(initial.audio.available){await evaluate("document.getElementById('test-robot-sound').click()");await until("document.getElementById('notice').textContent.includes('Test beep sent')",'Beep command');}
   await evaluate("document.getElementById('mute-robot').click()");await until('state.audio.volume===0','Mute');
   await api('/api/audio',{action:'volume',volume:originalVolume});
-  await evaluate("document.getElementById('display-mirror').click()");await until(`state.display.mirror===${!initial.display.mirror}`,'Mirror setting');
+  await api('/api/display',{action:'settings',mirror:!initial.display.mirror});await until(`state.display.mirror===${!initial.display.mirror}`,'Mirror API setting');
   await api('/api/display',{action:'settings',mirror:initial.display.mirror});await delay(800);
-  await evaluate("document.getElementById('display-toggle').click()");await until('state.display.enabled','Separate LED window opens');
+  await api('/api/display',{action:'open'});await until('state.display.enabled','Separate display opens through API');
   assert.equal(await evaluate("document.querySelectorAll('canvas,video,img').length"),0);
   await view('desk');
   await evaluate("document.getElementById('focus-duration').value=2;document.getElementById('break-duration').value=2;document.getElementById('settings-form').requestSubmit()");
@@ -135,7 +135,7 @@ try{
   await evaluate("document.getElementById('timer-reset').click()");await until("state.state==='idle'",'Short test resets');
   await api('/api/settings',{focus_seconds:initial.focus_seconds,break_seconds:initial.break_seconds});
   await view('settings');
-  await evaluate("document.getElementById('display-toggle').click()");await until('!state.display.enabled&&!state.display.requested','LED window closes');
+  await api('/api/display',{action:'close'});await until('!state.display.enabled&&!state.display.requested','Display closes through API');
   assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).audio.available,initial.audio.available,'Closing LED does not close speaker');
   await evaluate("document.getElementById('coach-toggle').click()");await until(`state.attention.enabled===${!initial.attention.enabled}`,'Reminder preference');
   await evaluate("document.getElementById('coach-toggle').click()");await until(`state.attention.enabled===${initial.attention.enabled}`,'Reminder preference restored');

@@ -4,28 +4,28 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#efe3ce">
-  <title>Desk Companion</title>
+  <title>Deskbuddy</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body data-view="desk">
 <div class="app-shell">
   <header class="app-header">
-    <a class="brand" href="/" aria-label="Desk Companion home"><span class="pixel-icon icon-paw" aria-hidden="true"></span>desk companion<span class="brand-dot">.</span></a>
+    <a class="brand" href="/" aria-label="Deskbuddy home"><span class="cat-logo" aria-hidden="true"></span>Deskbuddy<span class="brand-dot">.</span></a>
     <div class="connection"><span class="status-dot" id="connection-dot"></span><span id="connection" role="status">Connecting…</span><span class="mode-tag" id="mode-tag">SIMULATION</span></div>
     <span class="moving-tag" id="moving-tag" role="status" hidden><span class="walker" aria-hidden="true">🚶</span>Moving</span>
     <button class="stop-button header-stop mobile-stop" data-robot="stop">Stop robot</button>
   </header>
   <nav class="view-tabs mobile-nav" aria-label="Main views">
-    <button data-view="desk" aria-pressed="true"><span class="tab-icon" aria-hidden="true">01</span>Desk</button>
+    <button data-view="desk" aria-pressed="true"><span class="tab-icon" aria-hidden="true">01</span>Focus</button>
     <button data-view="robot" aria-pressed="false"><span class="tab-icon" aria-hidden="true">02</span>Robot</button>
     <button data-view="settings" aria-pressed="false"><span class="tab-icon" aria-hidden="true">03</span>Settings</button>
     <span id="date" class="nav-date"></span>
   </nav>
   <main>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-    <section class="view" id="desk-view" aria-label="Desk">
-      <div class="page-heading"><div><p class="eyebrow">YOUR DESK</p><h1>Your desk</h1></div><div class="today-stats"><div><strong id="focus-total">0</strong><span>focus minutes today</span></div><div><strong id="session-total">0</strong><span>sessions today</span></div></div></div>
+    <section class="view" id="desk-view" aria-label="Focus">
+      <div class="page-heading"><div><h1>Focus sessions</h1></div><div class="today-stats"><div><strong id="focus-total">0</strong><span>focus minutes today</span></div><div><strong id="session-total">0</strong><span>sessions today</span></div></div></div>
       <div class="desk-grid">
         <section class="panel focus-panel" id="focus">
           <div class="panel-title"><h2>Focus timer</h2><span class="tiny-label" id="timer-state">READY</span></div>
@@ -53,7 +53,6 @@
         </section>
       </div>
       <section class="panel history-panel" id="history"><div class="panel-title"><h2>Recent sessions</h2><span class="tiny-label" id="session-summary">SAVED LOCALLY</span></div><div id="history-list"></div></section>
-      <div class="display-note"><span class="square-dot" id="desk-display-dot"></span><span id="desk-display-status">LED screen closed</span><button class="text-button" id="desk-display-open">Open LED screen</button><span class="muted">Animations appear on the separate LED screen.</span></div>
     </section>
 
     <section class="view" id="robot-view" aria-label="Robot" hidden>
@@ -80,15 +79,14 @@
       <div class="page-heading"><div><p class="eyebrow">PREFERENCES</p><h1>Settings</h1></div><span class="local-note">Saved on this device</span></div>
       <div class="settings-grid">
         <section class="panel audio-panel"><div class="panel-title"><h2>Speaker</h2><span class="pixel-icon icon-paw" aria-hidden="true"></span></div><label class="slider-label" for="robot-volume">Robot volume <output id="robot-volume-value">35%</output></label><input type="range" id="robot-volume" min="0" max="100" value="35" step="1"><div class="audio-actions"><button class="small-button" id="test-robot-sound">Test beep on robot</button><button class="quiet-button" id="mute-robot">Mute</button></div><p id="robot-audio-status" role="status" class="help">Checking audio…</p><p class="help">Uses the robot’s selected speaker output. 0% mutes sounds.</p><label class="check-option"><input type="checkbox" id="browser-sound"> Also play reminder chimes on this device</label></section>
-        <section class="panel led-panel"><div class="panel-title"><h2>LED screen</h2><span id="display-status" class="count-pill">CLOSED</span></div><p class="help">The cat opens in its own window on the connected display.</p><div class="led-actions"><button class="primary" id="display-toggle">Open LED screen</button><button class="small-button" id="robot-rest" data-robot="sleep">Sleep</button></div><p id="display-error" class="help" role="status" hidden></p><label class="check-option"><input type="checkbox" id="display-mirror"> Mirror for the acrylic reflector</label><label class="check-option"><input type="checkbox" id="display-rotate"> Rotate output 180°</label><div class="setting-row"><span>Companion mode</span><strong id="companion-state">Idle</strong></div><div class="setting-row"><span>Cat animation</span><strong id="cat-animation">Screen closed</strong></div></section>
         <section class="panel attention-panel" id="attention"><div class="panel-title"><h2>Presence reminders</h2><span class="count-pill" id="attention-status">STANDBY</span></div><h3 id="attention-title">Focus session inactive</h3><p id="attention-message" class="help">Reminders are available during focus sessions.</p><div class="attention-measures"><div><small>OUT OF VIEW</small><strong id="attention-missing">0s</strong></div><div><small>REMINDERS</small><strong id="nudge-count">0</strong></div><div><small>GRACE PERIOD</small><strong id="attention-grace">15s</strong></div></div><div class="inline-actions"><button class="small-button" id="coach-toggle">Disable reminders</button><button class="small-button" id="coach-snooze">Snooze 5 min</button></div><p class="help">Face visibility is a presence signal, not a measure of concentration.</p><div class="setting-row"><span>Water reminder <small>Every 45 focus minutes</small></span><button class="small-button" id="water-toggle">Enable</button></div></section>
         <section class="panel autonomy-controls"><div class="panel-title"><h2>Automatic facing</h2><span class="tiny-label">OPTIONAL</span></div><p class="help">Allow short turns toward a detected person on arrival and reminders.</p><button class="small-button" id="autonomy-toggle">Enable auto facing</button><p id="autonomy-reason" class="help">Automatic facing is off.</p><div class="setting-row"><span>Connection</span><strong id="mode">Simulation</strong></div><p class="help">Movement stays subject to the safety sensors and manual reset.</p></section>
       </div>
     </section>
   </main>
-  <footer><span>CSCE 462 · Desk Companion</span><span>Local control · Local storage</span></footer>
+  <footer><span>CSCE 462 · Deskbuddy</span><span>Data saved on this device</span></footer>
 </div>
 <dialog id="edit-task-dialog" aria-labelledby="edit-task-heading"><form id="edit-task-form"><div class="dialog-heading"><h2 id="edit-task-heading">Edit task</h2><button type="button" id="edit-task-close" aria-label="Close task editor">×</button></div><input id="edit-task-id" type="hidden"><label>Task name<input id="edit-task-title" maxlength="200" required></label><label>Project<input id="edit-task-project" maxlength="60"></label><div class="dialog-actions"><button type="button" class="quiet-button" id="edit-task-cancel">Cancel</button><button type="submit" class="primary">Save task</button></div></form></dialog>
-<dialog id="pair-dialog" aria-labelledby="pair-title"><form id="pair-form"><h2 id="pair-title">Connect to your robot</h2><p>Enter the six-digit code shown at the bottom of the robot’s screen. Tap the robot 4 times to show it again.</p><label for="pair-code">Pairing code</label><input id="pair-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="000000"><p id="pair-error" role="alert"></p><button class="primary" type="submit">Connect</button><small>Phone and robot must be on the same Wi-Fi (or the robot on your phone’s hotspot). This phone stays paired for 30 days.</small></form></dialog>
+<dialog id="pair-dialog" aria-labelledby="pair-title"><form id="pair-form"><h2 id="pair-title">Connect to Deskbuddy</h2><p>Enter the six-digit code shown at the bottom of the robot’s screen. Tap the robot 4 times to show it again.</p><label for="pair-code">Pairing code</label><input id="pair-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="000000"><p id="pair-error" role="alert"></p><button class="primary" type="submit">Connect</button><small>Phone and robot must be on the same Wi-Fi (or the robot on your phone’s hotspot). This phone stays paired for 30 days.</small></form></dialog>
 </body>
 </html>

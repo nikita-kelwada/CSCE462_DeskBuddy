@@ -176,10 +176,18 @@ class AnimationManager:
             self._scaled_key = key
         return self._scaled_frames[self.player.frame_index]
 
-    def draw(self, target, *, center=None, scale=1, mirror=False):
+    def draw(self, target, *, center=None, scale=1, mirror=False, center_visible=False):
         frame = self.scaled_frame(scale)
         if mirror:
             frame = pygame.transform.flip(frame, True, False)
         rect = frame.get_rect(center=center or target.get_rect().center)
-        target.blit(frame, rect)
+        position = rect.topleft
+        if center_visible:
+            # Sprite cells have uneven transparent margins. Center the visible
+            # silhouette horizontally; keep Y unchanged so jump arcs still move.
+            bounds = frame.get_bounding_rect()
+            if bounds.width:
+                position = (rect.left + rect.width//2 - bounds.centerx, rect.top)
+        target.blit(frame, position)
+        # Effects and text use the stable canvas anchor, not shifting padding.
         return rect
