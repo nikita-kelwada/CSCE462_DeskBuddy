@@ -32,7 +32,7 @@ Log goes to `~/deskbuddy.log`. Delete the file from `~/.config/autostart` to tur
 | Use case | How it works |
 |---|---|
 | Greeting | Sleeping or waiting cat + person seen by the camera **or** something approaching the HC-SR04 inside `presence_range_m` → hop, "Hi!" / "Welcome back!", trill |
-| Focus companion | Start focus in the web app (25 / 45 / 60 min presets). The cat reads a book with turning pages; countdown top-right. The robot stays parked. |
+| Focus companion | Set lengths and cycles in **Timer settings**, then start focus in the web app. The cat reads a book with turning pages; countdown top-right. The robot stays parked. |
 | Session completion | Focus timer ends → confetti, "Session complete!", meow; little wiggle dance if Follow is on |
 | Break reminder | Then BREAK: "Break time!" + a mew every 1.5 s (max `break_alert_seconds`) until you **double tap** or press *Got it* in the web app. If Follow is on it drives over to you first. |
 | Presence detection | Nobody seen for `away_seconds` → WAITING ("waiting…", "?"). Coming back → "Welcome back!" |

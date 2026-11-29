@@ -112,6 +112,28 @@ class UseCaseTests(unittest.TestCase):
         series.transition(State.IDLE, 5)                                         # website Reset
         self.assertEqual((series.cycle, series.cycles), (0, 1))
 
+    def test_study_time_goal_uses_complete_cycles(self):
+        pet = Companion(Config(focus_seconds=1500, break_seconds=300, focus_goal_seconds=18000),0)
+        pet.interact('focus',0)
+        self.assertEqual(pet.cycles,10)
+        other = Companion(Config(focus_seconds=1800, break_seconds=300, focus_goal_seconds=18000),0)
+        other.interact('focus',0)
+        self.assertEqual(other.cycles,9)  # 5h15m: complete cycles cover the five-hour goal
+
+    def test_active_plan_keeps_lengths_and_count_after_settings_change(self):
+        c = Config(focus_seconds=10, break_seconds=5, focus_repeats=2, celebration_seconds=1)
+        pet = Companion(c,0);pet.interact('focus',0)
+        c.focus_seconds, c.break_seconds, c.focus_repeats = 100,50,3
+        pet.update(True,10);pet.update(True,11)
+        self.assertEqual(pet.timer.total_seconds,5)
+        pet.timer.pause(12)
+        self.assertFalse(pet.alert_active(12))
+        pet.update(True,100)
+        self.assertEqual((pet.state,pet.cycle),(State.BREAK,1))
+        pet.timer.resume(100);pet.update(True,104)
+        self.assertEqual((pet.state,pet.cycle,pet.cycles),(State.FOCUS,2,2))
+        self.assertEqual(pet.timer.total_seconds,10)
+
     def test_two_or_three_taps_acknowledge_the_break_alert(self):
         for taps in (2, 3):
             pet = Companion(self.c, 0)

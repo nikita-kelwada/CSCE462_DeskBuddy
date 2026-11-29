@@ -555,7 +555,8 @@ browser check above; it refuses hardware mode.
 The physical configuration requirements above still apply. This interface does
 not bypass missing hardware, cliff monitoring, range validation, or rear coverage.
 
-Timer lengths are editable on Focus in minutes or seconds. For a quick simulation,
-set focus to 10 seconds and break to 5 seconds, save, then start. The separate
+Open **Focus → Timer settings** to edit lengths in minutes or seconds and choose
+a cycle count or study-time goal. For a quick simulation, set focus to 10 seconds,
+break to 5 seconds and 2 cycles, save, then start. The separate
 LED countdown and cat reactions use the same controller state; see
 [web controls](docs/WEB_APP.md#quick-focus-and-break-test).

@@ -46,11 +46,25 @@ faults and the existing watchdogs still stop the outputs.
 
 ## Quick focus and break test
 
-In **Focus**, set Focus length to **10**, select **Seconds**, set Break length to
-**5**, select **Seconds**, then click **Save lengths** and **Start focus**.
-Both fields stay visible; valid lengths are 1 second to 120 minutes each. Ordinary
-sessions use the same fields with Minutes selected. Unsaved edits survive polling.
-Changes apply to the next session and never replace a running countdown.
+In **Focus**, open **Timer settings**. Set Focus length to **10 Seconds**, Break
+length to **5 Seconds**, choose **Number of cycles**, set **Cycles** to **2**, and
+click **Save settings**. Click **Start focus** on the main timer card.
+
+The plan runs focus → celebration → break → focus → celebration → break, then
+celebrates completion and returns to idle. One cycle means one focus plus one
+break, including the final break. The main card shows the current cycle. Pause
+and resume work in either timed phase; Reset cancels the rest of the plan.
+
+For a longer block, choose **Study time goal** and enter hours. Whole cycles round
+up to cover the goal: 25-minute focus + 5-minute break × 10 = five hours; with
+30-minute focus + 5-minute break, five hours requires nine cycles (5h15m).
+The dialog previews the actual total. Pauses and celebrations add time.
+
+Lengths may be 1 second to 120 minutes; plans support 1–100 cycles and time goals
+up to 24 hours. Preferences are stored in SQLite. Changing settings during a plan
+only affects the next plan. After a controller restart the current round and its
+original lengths recover paused; restarting during a focus celebration recovers
+the upcoming break paused without recording the focus twice.
 
 With `--display`, the top-right countdown reads the same timer as the dashboard.
 Pause freezes the countdown while the cat keeps animating; reset hides it. Focus

@@ -28,22 +28,15 @@
       <div class="page-heading"><div><h1>Focus sessions</h1></div><div class="today-stats"><div><strong id="focus-total">0</strong><span>focus minutes today</span></div><div><strong id="session-total">0</strong><span>sessions today</span></div></div></div>
       <div class="desk-grid">
         <section class="panel focus-panel" id="focus">
-          <div class="panel-title"><h2>Focus timer</h2><span class="tiny-label" id="timer-state">READY</span></div>
+          <div class="panel-title"><h2>Focus timer</h2><button class="quiet-button" id="timer-settings-open" type="button" aria-haspopup="dialog">Timer settings</button></div><p class="tiny-label timer-phase" id="timer-state">READY</p>
           <div class="timer-tabs" aria-label="Session type"><button id="focus-tab" class="selected">Focus</button><button id="break-tab">Break</button></div>
           <div id="countdown" role="timer" aria-label="Time remaining">25:00</div>
           <div class="pixel-progress" id="timer-ring"><i id="timer-progress"></i></div>
-          <div class="timer-presets" id="timer-presets" aria-label="Focus duration"><button class="quiet-button" data-preset="0" data-minutes="25">25 min</button><button class="quiet-button" data-preset="1" data-minutes="45">45 min</button><button class="quiet-button" data-preset="2" data-minutes="60">60 min</button><button class="quiet-button" id="custom-focus-button" type="button" title="Set any length in the form below">Custom</button></div>
           <p class="timer-caption" id="timer-caption">Choose a task or start an open session.</p>
           <div class="timer-actions"><button class="primary" id="timer-main"><span class="pixel-icon icon-play" aria-hidden="true"></span>Start focus</button><button class="quiet-button" id="timer-reset">Reset</button><button class="primary" id="ack-button" data-robot="acknowledge" hidden>Got it, taking a break</button></div>
           <div class="working-on"><span class="tiny-label">SELECTED TASK</span><strong id="working-task">Open focus</strong></div>
-          <div class="timer-settings"><form id="settings-form">
-            <label for="focus-duration">Focus length<input id="focus-duration" type="number" min="1" max="120" step="1" value="25" required></label>
-            <label for="focus-unit">Unit<select id="focus-unit"><option value="60">Minutes</option><option value="1">Seconds</option></select></label>
-            <label for="break-duration">Break length<input id="break-duration" type="number" min="1" max="120" step="1" value="5" required></label>
-            <label for="break-unit">Unit<select id="break-unit"><option value="60">Minutes</option><option value="1">Seconds</option></select></label>
-            <label for="focus-repeats">Repeat focus<input id="focus-repeats" type="number" min="1" max="12" step="1" value="1" inputmode="numeric" required></label>
-            <button class="small-button" type="submit">Save lengths</button>
-          </form><small>For a quick test, choose Seconds: try 10 focus and 5 break. Repeat 2 or more runs focus → break → focus… and celebrates after the last break. Save before starting. Changes apply to the next session.</small></div>
+          <p class="study-progress" id="study-progress" aria-live="polite"></p>
+
         </section>
         <section class="panel task-panel" id="tasks">
           <div class="panel-title"><h2>Tasks</h2><span class="count-pill" id="task-count">0 left</span></div>
@@ -87,6 +80,19 @@
   </main>
   <footer><span>CSCE 462 · Deskbuddy</span><span>Data saved on this device</span></footer>
 </div>
+<dialog id="timer-settings-dialog" class="timer-settings-dialog" aria-labelledby="timer-settings-heading"><div class="dialog-heading"><h2 id="timer-settings-heading">Timer settings</h2><button class="quiet-button" type="button" id="timer-settings-close" aria-label="Close timer settings">×</button></div>
+          <div class="timer-settings"><form id="settings-form">
+            <label for="focus-duration">Focus length<input id="focus-duration" type="number" min="1" max="120" step="1" value="25" required></label>
+            <label for="focus-unit">Unit<select id="focus-unit"><option value="60">Minutes</option><option value="1">Seconds</option></select></label>
+            <label for="break-duration">Break length<input id="break-duration" type="number" min="1" max="120" step="1" value="5" required></label>
+            <label for="break-unit">Unit<select id="break-unit"><option value="60">Minutes</option><option value="1">Seconds</option></select></label>
+            <label for="study-plan-mode">Plan by<select id="study-plan-mode"><option value="cycles">Number of cycles</option><option value="goal">Study time goal</option></select></label>
+            <label for="focus-repeats">Cycles<input id="focus-repeats" type="number" min="1" max="100" step="1" value="1" inputmode="numeric" required></label>
+            <label for="study-goal-hours" id="study-goal-field" hidden>Time goal (hours)<input id="study-goal-hours" type="number" min="0.01" max="24" step="any" value="5"></label>
+            <p class="study-plan-summary" id="study-plan-summary" aria-live="polite"></p>
+            <button class="small-button" type="submit">Save settings</button>
+          </form><small>One cycle = focus + break. The next focus starts automatically after the break. Time goals round up to whole cycles; pauses and celebrations add time. Use Seconds for a quick test. Saved changes apply to your next plan.</small></div>
+</dialog>
 <dialog id="edit-task-dialog" aria-labelledby="edit-task-heading"><form id="edit-task-form"><div class="dialog-heading"><h2 id="edit-task-heading">Edit task</h2><button type="button" id="edit-task-close" aria-label="Close task editor">×</button></div><input id="edit-task-id" type="hidden"><label>Task name<input id="edit-task-title" maxlength="200" required></label><label>Project<input id="edit-task-project" maxlength="60"></label><div class="dialog-actions"><button type="button" class="quiet-button" id="edit-task-cancel">Cancel</button><button type="submit" class="primary">Save task</button></div></form></dialog>
 <dialog id="pair-dialog" aria-labelledby="pair-title"><form id="pair-form"><h2 id="pair-title">Connect to Deskbuddy</h2><p>Enter the six-digit code shown at the bottom of the robot’s screen. Tap the robot 4 times to show it again.</p><label for="pair-code">Pairing code</label><input id="pair-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="000000"><p id="pair-error" role="alert"></p><button class="primary" type="submit">Connect</button><small>Phone and robot must be on the same Wi-Fi (or the robot on your phone’s hotspot). This phone stays paired for 30 days.</small></form></dialog>
 </body>

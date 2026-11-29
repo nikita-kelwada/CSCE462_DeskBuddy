@@ -88,7 +88,8 @@ class Config:
     # Companion behaviour
     away_seconds: float = 20  # no person for this long while idle -> waiting
     presence_range_m: float = 0.8  # something approaching inside this range = arrival
-    focus_repeats: int = 1   # focus rounds per series (website 'Repeat focus'): focus -> break -> focus ...
+    focus_repeats: int = 1   # complete focus + break cycles per study plan
+    focus_goal_seconds: float = 0  # 0 = cycle count; otherwise cover this goal with whole cycles
     presence_min_width: float = 0.12  # whole-body person boxes narrower than this (someone far across
                                       # the room, small false hits) don't count as 'at the desk'
     break_alert_seconds: float = 30  # repeat the break reminder sound for at most this long
@@ -205,8 +206,13 @@ class Config:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not low < value <= high:
                 raise ValueError(f'{name} must be in ({low}, {high}]')
-        if type(self.focus_repeats) is not int or not 1 <= self.focus_repeats <= 12:
-            raise ValueError('focus_repeats must be a whole number from 1 to 12')
+        if type(self.focus_repeats) is not int or not 1 <= self.focus_repeats <= 100:
+            raise ValueError('focus_repeats must be a whole number from 1 to 100')
+        if (isinstance(self.focus_goal_seconds, bool) or not isinstance(self.focus_goal_seconds, (int, float))
+                or not math.isfinite(self.focus_goal_seconds) or not 0 <= self.focus_goal_seconds <= 86400):
+            raise ValueError('Study time goal must be between 0 and 86400 seconds')
+        if self.focus_goal_seconds and math.ceil(self.focus_goal_seconds / (self.focus_seconds + self.break_seconds)) > 100:
+            raise ValueError('Study time goal needs more than 100 cycles')
         for name, high in (('min_duty', 0.95), ('kick_seconds', 0.5)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= high:

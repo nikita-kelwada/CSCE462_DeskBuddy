@@ -21,3 +21,5 @@
 /* Explicit durations stay visible, including seconds for short demonstrations. */
 #settings-form{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 #settings-form select{display:block;width:100%;margin-top:5px;padding:7px;font-size:11px;background:#fffdf7;border:1px solid #d9c7b2;border-bottom-width:2px;border-radius:0}
+
+.timer-phase{text-align:right;margin:-9px 0 12px}.study-progress{text-align:center;color:var(--green);font-size:12px;margin:16px 0 0}.timer-settings-dialog{width:min(560px,calc(100vw - 32px));max-width:560px}.timer-settings-dialog .timer-settings{border:0;margin:0;padding:0}.timer-settings-dialog .study-plan-summary{grid-column:1/-1;padding:12px;background:#f0f0dd;color:var(--green);font-size:13px}.timer-settings-dialog input[readonly]{background:#f0ecdf}.timer-settings-dialog .dialog-heading{gap:12px}.timer-settings-dialog .timer-settings>small{font-size:12px;line-height:1.6}

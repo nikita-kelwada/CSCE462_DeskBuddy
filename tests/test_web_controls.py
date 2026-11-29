@@ -10,6 +10,33 @@ from web_app import Dashboard
 
 
 class WebControlTests(unittest.TestCase):
+    def test_time_goal_is_calculated_and_saved_in_sqlite(self):
+        d=self.dashboard
+        s=d.command('/api/settings',{'focus_seconds':1500,'break_seconds':300,'focus_goal_seconds':18000})
+        self.assertEqual(s['focus_repeats'],10)
+        self.assertEqual(s['focus_goal_seconds'],18000)
+        restored=Dashboard(Config(),self.path)
+        try:
+            self.assertEqual(restored.snapshot()['focus_repeats'],10)
+            self.assertEqual(restored.snapshot()['focus_goal_seconds'],18000)
+        finally:restored.close()
+        s=d.command('/api/settings',{'focus_seconds':1800,'break_seconds':300,'focus_goal_seconds':18000})
+        self.assertEqual(s['focus_repeats'],9)
+        d.command('/api/timer',{'action':'start'})
+        self.assertEqual(d.snapshot()['cycles'],9)
+
+    def test_invalid_plan_does_not_change_saved_settings(self):
+        d=self.dashboard
+        original=d.snapshot()
+        for extra in ({'focus_repeats':0},{'focus_repeats':101},{'focus_repeats':True},
+                      {'focus_goal_seconds':-1},{'focus_goal_seconds':float('nan')},
+                      {'focus_goal_seconds':True},{'focus_goal_seconds':86401}):
+            with self.assertRaises(ValueError):
+                d.command('/api/settings',{'focus_seconds':30,'break_seconds':5,**extra})
+            self.assertEqual(d.snapshot()['focus_seconds'],original['focus_seconds'])
+        with self.assertRaises(ValueError):
+            d.command('/api/settings',{'focus_seconds':1,'break_seconds':1,'focus_goal_seconds':18000})
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.path=Path(self.temp.name)/'app.sqlite3'

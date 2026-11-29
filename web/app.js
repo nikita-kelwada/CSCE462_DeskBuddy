@@ -65,8 +65,11 @@ function accept(next){
         $(`${kind}-unit`).value=String(unit);$(`${kind}-duration`).max=7200/unit;$(`${kind}-duration`).value=seconds/unit;
       }
       $('focus-repeats').value=next.focus_repeats||1;
+      $('study-plan-mode').value=next.focus_goal_seconds?'goal':'cycles';
+      $('study-goal-hours').value=(next.focus_goal_seconds||18000)/3600;
     }
   }
+  updateStudyPreview();
   const audio=next.audio;
   if(document.activeElement!==$('robot-volume'))$('robot-volume').value=Math.round(audio.volume*100);
   $('robot-volume-value').textContent=`${Math.round(audio.volume*100)}%`;
@@ -123,68 +126,72 @@ function renderSensors(id,values,label){
   const list=$(id);list.replaceChildren();if(!Object.keys(values).length){list.append(element('span','Not configured','sensor-empty'));return;}
   for(const [name,value]of Object.entries(values))list.append(element('span',`${name.replaceAll('_',' ')} · ${value===false?'clear':value===true?label:'invalid'}`,`sensor-chip${value!==false?' fault':''}`));
 }
-// Preset durations per tab (minutes). The presets, Custom button and custom form follow the selected tab.
-const PRESETS={focus:[25,45,60],break:[5,10,15]};
-const durationKey=mode=>mode==='focus'?'focus_seconds':'break_seconds';
-const modeName=mode=>mode==='focus'?'Focus':'Break';
-// Lengths can be seconds now (the Save lengths form): show '10 s' / '1 min 30 s', not '0.2 min'.
+// Compact duration labels for the read-only timer summary.
 const minutesText=seconds=>{seconds=Math.round(seconds);const m=Math.floor(seconds/60),s=seconds%60;return m&&s?`${m} min ${s} s`:m?`${m} min`:`${s} s`;};
-function timerMode(){return state&&['focus','break'].includes(state.state)?state.state:selectedMode;}
-// Presets: a focus preset also picks the matching break (25->5, 45->10, 60->15). Any other length,
-// in minutes or seconds, plus the repeat count, is set in the Save lengths form below the timer.
-function setDuration(mode,seconds){
-  const body={focus_seconds:state.focus_seconds,break_seconds:state.break_seconds};body[durationKey(mode)]=seconds;
-  const index=PRESETS.focus.indexOf(seconds/60);
-  if(mode==='focus'&&index>=0)body.break_seconds=PRESETS.break[index]*60;
-  return command('settings',body).then(ok=>{if(ok)updateTimer();return ok;});
+function durationText(seconds){
+  if(seconds<60)return `${Math.ceil(seconds)}s`;
+  const minutes=Math.ceil(seconds/60),hours=Math.floor(minutes/60),rest=minutes%60;
+  return hours?`${hours}h${rest?` ${rest}m`:''}`:`${minutes} min`;
+}
+function settingsValues(){
+  return Object.fromEntries(['focus','break'].map(kind=>[`${kind}_seconds`,Number($(`${kind}-duration`).value)*Number($(`${kind}-unit`).value)]));
+}
+function updateStudyPreview(){
+  const goal=$('study-plan-mode').value==='goal',values=settingsValues(),length=values.focus_seconds+values.break_seconds;
+  $('study-goal-field').hidden=!goal;$('study-goal-hours').disabled=!goal;$('focus-repeats').readOnly=goal;
+  if(goal&&length>0)$('focus-repeats').value=Math.ceil(Number($('study-goal-hours').value)*3600/length);
+  const cycles=Number($('focus-repeats').value);
+  const text=Number.isInteger(cycles)&&cycles>=1&&cycles<=100&&length>0
+    ?`${cycles} ${cycles===1?'cycle':'cycles'} · ${durationText(cycles*length)} of focus + breaks${goal?' (whole cycles to cover your goal)':''}`
+    :'Choose valid lengths and a plan of 1–100 cycles.';
+  if($('study-plan-summary').textContent!==text)$('study-plan-summary').textContent=text;
+}
+function openTimerSettings(){
+  updateStudyPreview();$('timer-settings-dialog').showModal();
 }
 function roundsText(){return state.cycles>1?` ${state.cycle} of ${state.cycles}`:'';}
 function updateTimer(){
-  if(!state)return;const active=['focus','break'].includes(state.state),mode=active?state.state:selectedMode;
-  const total=active?state.timer_seconds:mode==='focus'?state.focus_seconds:state.break_seconds;
-  const remaining=active?state.remaining-(state.paused?0:(performance.now()-receivedAt)/1000):total;
-  $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${active&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
-  $('timer-state').textContent=state.paused?'PAUSED':active?mode.toUpperCase():'READY';
-  $('timer-caption').textContent=state.paused?'Session paused.':active?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
-    :`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}${state.focus_repeats>1?` · ${state.focus_repeats} rounds`:''}`;
-  const button=$('timer-main'),icon=element('span','',`pixel-icon ${active&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
-  const label=active?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
+  if(!state)return;
+  const timing=['focus','break'].includes(state.state),celebrating=state.state==='celebration'&&state.cycle>0;
+  const active=timing||celebrating,mode=timing?state.state:selectedMode;
+  const total=timing?state.timer_seconds:mode==='focus'?state.focus_seconds:state.break_seconds;
+  const remaining=celebrating?0:timing?state.remaining-(state.paused?0:(performance.now()-receivedAt)/1000):total;
+  $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${timing&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
+  $('timer-state').textContent=celebrating?'CELEBRATING':state.paused?'PAUSED':timing?mode.toUpperCase():'READY';
+  $('timer-caption').textContent=celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
+    :`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}`;
+  const button=$('timer-main'),icon=element('span','',`pixel-icon ${timing&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
+  const label=celebrating?'Celebrating…':timing?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
+  button.disabled=celebrating;
   if(button.dataset.label!==label){button.replaceChildren(icon,document.createTextNode(label));button.dataset.label=label;}
-  const current=state[durationKey(mode)],presets=PRESETS[mode];
-  $('timer-presets').setAttribute('aria-label',`${modeName(mode)} duration`);
-  for(const preset of document.querySelectorAll('[data-preset]')){
-    const minutes=presets[Number(preset.dataset.preset)],text=`${minutes} min`;
-    preset.dataset.minutes=minutes;if(preset.textContent!==text)preset.textContent=text;
-    preset.disabled=active;preset.setAttribute('aria-pressed',String(minutes*60===current));
-  }
-  // Custom only SHOWS a non-preset length; it is set in the Save lengths form (see the click handler).
-  const custom=!presets.some(m=>m*60===current),customButton=$('custom-focus-button');
-  customButton.disabled=active;customButton.setAttribute('aria-pressed',String(custom));
-  const customLabel=custom?`Custom · ${minutesText(current)}`:'Custom';
-  if(customButton.textContent!==customLabel)customButton.textContent=customLabel;
   $('focus-tab').classList.toggle('selected',mode==='focus');$('break-tab').classList.toggle('selected',mode==='break');
+  const cycles=active?state.cycles:state.focus_repeats,focus=active?state.cycle_focus_seconds:state.focus_seconds,rest=active?state.cycle_break_seconds:state.break_seconds;
+  const progress=active?`Cycle ${state.cycle} of ${cycles} · ${durationText(cycles*(focus+rest))} planned`:`${cycles} ${cycles===1?'cycle':'cycles'} · ${durationText(cycles*(focus+rest))} of focus + breaks`;
+  if($('study-progress').textContent!==progress)$('study-progress').textContent=progress;
 }
 $('timer-main').addEventListener('click',()=>{if(!state)return;const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
-for(const b of document.querySelectorAll('[data-preset]'))b.addEventListener('click',()=>{if(state)setDuration(timerMode(),Number(b.dataset.minutes)*60);});
-$('custom-focus-button').addEventListener('click',()=>{    // jump to the form: lengths are set only there
-  const field=$(`${timerMode()}-duration`);field.scrollIntoView({behavior:'smooth',block:'center'});field.focus({preventScroll:true});field.select();
-});
+$('timer-settings-open').addEventListener('click',openTimerSettings);
+$('timer-settings-close').addEventListener('click',()=>$('timer-settings-dialog').close());
 $('timer-reset').addEventListener('click',()=>command('timer',{action:'reset'}));
-for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()=>{if(state&&['focus','break'].includes(state.state))return message('Reset the current session before switching.');selectedMode=mode;updateTimer();});
+for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()=>{if(state&&(['focus','break'].includes(state.state)||state.state==='celebration'))return message('Reset the current session before switching.');selectedMode=mode;updateTimer();});
 $('task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{title:$('task-title').value,project:$('task-project').value}))$('task-title').value='';});
 $('edit-task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{action:'edit',id:Number($('edit-task-id').value),title:$('edit-task-title').value,project:$('edit-task-project').value}))$('edit-task-dialog').close();});
 for(const id of ['edit-task-close','edit-task-cancel'])$(id).addEventListener('click',()=>$('edit-task-dialog').close());
-$('settings-form').addEventListener('input',()=>{timerSettingsDirty=true;});
+$('settings-form').addEventListener('input',()=>{timerSettingsDirty=true;updateStudyPreview();});
+$('study-plan-mode').addEventListener('change',()=>{timerSettingsDirty=true;updateStudyPreview();});
 for(const kind of ['focus','break'])$(`${kind}-unit`).addEventListener('change',()=>{
-  timerSettingsDirty=true;$(`${kind}-duration`).max=7200/Number($(`${kind}-unit`).value);
+  timerSettingsDirty=true;$(`${kind}-duration`).max=7200/Number($(`${kind}-unit`).value);updateStudyPreview();
 });
 $('settings-form').addEventListener('submit',async e=>{
-  e.preventDefault();
-  const values=Object.fromEntries(['focus','break'].map(kind=>[`${kind}_seconds`,Number($(`${kind}-duration`).value)*Number($(`${kind}-unit`).value)]));
-  const repeats=Number($('focus-repeats').value);
-  if(!Number.isInteger(repeats)||repeats<1||repeats>12)return message('Repeat focus must be a whole number from 1 to 12.',true);
+  e.preventDefault();updateStudyPreview();
+  const values=settingsValues(),repeats=Number($('focus-repeats').value);
+  if(!Number.isInteger(repeats)||repeats<1||repeats>100)return message('Choose a plan of 1–100 cycles.',true);
   values.focus_repeats=repeats;
-  if(await command('settings',values)){timerSettingsDirty=false;accept(state);message(repeats>1?`Saved: ${repeats} focus rounds with breaks, then a celebration.`:'Lengths saved for the next session.');}
+  values.focus_goal_seconds=$('study-plan-mode').value==='goal'?Number($('study-goal-hours').value)*3600:0;
+  if(await command('settings',values)){
+    timerSettingsDirty=false;accept(state);$('timer-settings-dialog').close();
+    message(`Saved: ${repeats} ${repeats===1?'cycle':'cycles'} of focus + break. Changes apply to your next plan.`);
+  }
 });
 for(const b of document.querySelectorAll('[data-robot]'))b.addEventListener('click',async()=>{const ok=await command('robot',{action:b.dataset.robot});if(ok&&b.dataset.robot==='reset')b.blur();});
 $('face-me').addEventListener('click',()=>command('autonomy',{action:'face'}));$('park-robot').addEventListener('click',()=>command('autonomy',{action:'park'}));

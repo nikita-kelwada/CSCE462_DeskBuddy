@@ -100,7 +100,7 @@ class DashboardTests(unittest.TestCase):
         self.request('POST', '/api/tasks', {'action':'select', 'id':task_id})
         self.request('POST', '/api/tasks', {'action':'toggle', 'id':task_id})
         self.assertEqual(self.request('POST', '/api/settings', {'focus_seconds':30,'break_seconds':5})[0], 200)
-        for bad in (0, 13, 2.5, True, '3'):
+        for bad in (0, 101, 2.5, True, '3'):
             self.assertEqual(self.request('POST', '/api/settings',
                                           {'focus_seconds':30,'break_seconds':5,'focus_repeats':bad})[0], 400)
         self.assertEqual(self.request('POST', '/api/settings',

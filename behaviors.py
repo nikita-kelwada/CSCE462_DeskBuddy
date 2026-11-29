@@ -42,6 +42,8 @@ class Companion:
         # Repeated focus: round `cycle` of `cycles`. After each break the next focus round starts by
         # itself; after the LAST break of a repeated series the cat celebrates, then goes idle.
         self.cycle, self.cycles = 0, 1
+        self.cycle_focus_seconds = config.focus_seconds
+        self.cycle_break_seconds = config.break_seconds
         self.series_completed = 0     # finished repeated series (the display celebrates on change)
         self._next_round = False
         self.sessions = 0
@@ -68,13 +70,18 @@ class Companion:
             self.celebrate_then_break = False
         if state == State.FOCUS and not self._next_round:
             self.cycle, self.cycles = 1, self.config.focus_repeats      # a new focus series
+            self.cycle_focus_seconds = self.config.focus_seconds
+            self.cycle_break_seconds = self.config.break_seconds
+            if self.config.focus_goal_seconds:
+                import math
+                self.cycles = math.ceil(self.config.focus_goal_seconds / (self.cycle_focus_seconds + self.cycle_break_seconds))
         elif state not in (State.FOCUS, State.BREAK, State.CELEBRATION):
             self.cycle, self.cycles = 0, 1                              # reset / idle: series over
         self._next_round = False
         if state == State.FOCUS:
-            self.timer.start(self.config.focus_seconds, now)
+            self.timer.start(self.cycle_focus_seconds, now)
         elif state == State.BREAK:
-            self.timer.start(self.config.break_seconds, now)
+            self.timer.start(self.cycle_break_seconds if self.cycle else self.config.break_seconds, now)
             self.alert_until = now + self.config.break_alert_seconds
             self.next_alert = now + self.config.break_alert_interval
         elif state == State.IDLE and previous == State.BREAK:
@@ -89,7 +96,7 @@ class Companion:
         self.react_until = now + (self.REACTION_SECONDS if seconds is None else seconds)
 
     def alert_active(self, now):
-        return self.state == State.BREAK and now < self.alert_until
+        return self.state == State.BREAK and self.timer.paused_remaining is None and now < self.alert_until
 
     def acknowledge(self, now):
         """Stop the break reminder. Returns True if a reminder was active."""

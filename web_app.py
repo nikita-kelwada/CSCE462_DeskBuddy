@@ -53,8 +53,10 @@ class Dashboard:
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
                 setattr(config, key, value)
-            elif key == 'focus_repeats' and value == int(value) and 1 <= value <= 12:
+            elif key == 'focus_repeats' and value == int(value) and 1 <= value <= 100:
                 config.focus_repeats = int(value)        # stored as REAL: 3 comes back as 3.0
+            elif key == 'focus_goal_seconds':
+                config.focus_goal_seconds = value
             elif key in ('display_mirror','display_rotate_180') and value in (0,1):
                 setattr(config,key.removeprefix('display_'),bool(value))
         try:
@@ -99,8 +101,16 @@ class Dashboard:
             self.app.companion.timer.total_seconds = total
             self.app.companion.timer.pause(now)
             cycle, cycles = saved.get('cycle'), saved.get('cycles')
-            if type(cycle) is int and type(cycles) is int and 1 <= cycle <= cycles <= 12:
+            if type(cycle) is int and type(cycles) is int and 1 <= cycle <= cycles <= 100:
                 self.app.companion.cycle, self.app.companion.cycles = cycle, cycles   # resume the series
+                focus_length = saved.get('focus_length', planned)
+                break_length = saved.get('break_length', total if phase == 'break' else self.app.config.break_seconds)
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 1 <= v <= 7200
+                       for v in (focus_length, break_length)):
+                    raise ValueError('Invalid saved cycle lengths')
+                self.app.companion.cycle_focus_seconds = focus_length
+                self.app.companion.cycle_break_seconds = break_length
+            self.app.companion.sounds.clear()  # restored timers wait quietly for explicit resume
             self.session_seconds = planned
             self.session_task = str(saved.get('title', 'Open focus'))[:200]
             task_id = saved.get('active_task')
@@ -109,16 +119,22 @@ class Dashboard:
             self.app.notify('focus', 'Previous timer recovered paused. Resume when you’re ready; no downtime was counted.')
         except (ValueError, KeyError, TypeError):
             logging.warning('Discarding an invalid saved timer')
+            self.app.companion.transition(State.IDLE, time.monotonic())
             self.db.execute('DELETE FROM runtime')
             self.db.commit()
 
     def _checkpoint(self, now):
         c = self.app.companion
-        if c.state in (State.FOCUS, State.BREAK):
-            payload = {'state': c.state.value, 'remaining': c.timer.remaining(now),
-                       'total': c.timer.total_seconds, 'planned': self.session_seconds,
+        between_rounds = c.state == State.CELEBRATION and c.celebrate_then_break
+        if c.state in (State.FOCUS, State.BREAK) or between_rounds:
+            # A completed focus is already recorded. Recover its upcoming break paused
+            # rather than losing the series or recording the focus a second time.
+            payload = {'state': 'break' if between_rounds else c.state.value,
+                       'remaining': c.cycle_break_seconds if between_rounds else c.timer.remaining(now),
+                       'total': c.cycle_break_seconds if between_rounds else c.timer.total_seconds, 'planned': self.session_seconds,
                        'title': self.session_task, 'active_task': self.active_task,
-                       'cycle': c.cycle, 'cycles': c.cycles}
+                       'cycle': c.cycle, 'cycles': c.cycles,
+                       'focus_length': c.cycle_focus_seconds, 'break_length': c.cycle_break_seconds}
             self.db.execute('INSERT OR REPLACE INTO runtime VALUES(1,?)', (json.dumps(payload),))
         else:
             self.db.execute('DELETE FROM runtime')
@@ -210,7 +226,8 @@ class Dashboard:
                         self.revoke_drive()
                     self.last_inhibited = self.app.motors.inhibited
                     if phase != State.FOCUS and self.app.companion.state == State.FOCUS:
-                        self.session_seconds = self.app.config.focus_seconds
+                        self.revoke_drive()
+                        self.session_seconds = self.app.companion.timer.total_seconds
                         row = self.db.execute('SELECT title FROM tasks WHERE id=?', (self.active_task,)).fetchone()
                         self.session_task = row[0] if row else 'Open focus'
                     if self.app.companion.sessions > before:
@@ -255,6 +272,9 @@ class Dashboard:
                     'paused': a.companion.timer.paused_remaining is not None,
                     'focus_seconds': a.config.focus_seconds, 'break_seconds': a.config.break_seconds,
                     'focus_repeats': a.config.focus_repeats, 'cycle': a.companion.cycle, 'cycles': a.companion.cycles,
+                    'focus_goal_seconds': a.config.focus_goal_seconds,
+                    'cycle_focus_seconds': a.companion.cycle_focus_seconds,
+                    'cycle_break_seconds': a.companion.cycle_break_seconds,
                     'active_task': self.active_task, 'tasks': tasks, 'sessions': sessions,
                     'attention': a.attention.snapshot(now), 'events': list(a.events),
                     'alert': a.companion.alert_active(now),
@@ -412,11 +432,21 @@ class Dashboard:
                     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 7200:
                         raise ValueError('Durations must be between 1 and 7200 seconds.')
                     values[key] = value
-                if 'focus_repeats' in data:            # optional: presets send only the lengths
+                if 'focus_repeats' in data:            # optional for clients changing only the lengths
                     repeats = data['focus_repeats']
-                    if type(repeats) is not int or not 1 <= repeats <= 12:
-                        raise ValueError('Repeat focus must be a whole number from 1 to 12.')
+                    if type(repeats) is not int or not 1 <= repeats <= 100:
+                        raise ValueError('Choose a whole number from 1 to 100 cycles.')
                     values['focus_repeats'] = repeats
+                goal = data.get('focus_goal_seconds', a.config.focus_goal_seconds)
+                if (isinstance(goal, bool) or not isinstance(goal, (int, float)) or not math.isfinite(goal)
+                        or not 0 <= goal <= 86400):
+                    raise ValueError('Study time goal must be between 0 and 24 hours.')
+                if goal:
+                    cycles = math.ceil(goal / (values['focus_seconds'] + values['break_seconds']))
+                    if cycles > 100:
+                        raise ValueError('This time goal needs over 100 cycles. Increase the focus or break length.')
+                    values['focus_repeats'] = cycles
+                values['focus_goal_seconds'] = goal
                 for key, value in values.items():
                     setattr(a.config, key, value)
                     self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, value))
@@ -424,7 +454,7 @@ class Dashboard:
             elif path == '/api/timer':
                 action = data.get('action')
                 if action == 'start':
-                    if a.companion.state in (State.FOCUS, State.BREAK):
+                    if a.companion.state in (State.FOCUS, State.BREAK, State.CELEBRATION):
                         raise ValueError('Reset the current timer before starting a new focus session.')
                     row = self.db.execute('SELECT title FROM tasks WHERE id=?', (self.active_task,)).fetchone()
                     self.session_task = row[0] if row else 'Open focus'

@@ -8,6 +8,52 @@ from web_app import Dashboard
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_repeated_plan_recovers_round_and_frozen_lengths(self):
+        from behaviors import State
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'plan.sqlite3'
+            first=Dashboard(Config(focus_seconds=30,break_seconds=5,focus_repeats=3),path)
+            first.command('/api/timer',{'action':'start'})
+            pet=first.app.companion
+            # Advance through one focus, celebration and break without waiting in real time.
+            end=pet.timer.deadline
+            pet.update(True,end);pet.update(True,end+first.app.config.celebration_seconds)
+            pet.update(True,pet.timer.deadline)
+            first.session_seconds=30
+            self.assertEqual((pet.state,pet.cycle),(State.FOCUS,2))
+            pet.timer.start(29,time.monotonic())
+            pet.timer.total_seconds=30
+            first.command('/api/settings',{'focus_seconds':60,'break_seconds':10,'focus_repeats':4})
+            first.close()
+            second=Dashboard(Config(),path)
+            try:
+                pet=second.app.companion
+                self.assertEqual((pet.cycle,pet.cycles),(2,3))
+                self.assertEqual((pet.cycle_focus_seconds,pet.cycle_break_seconds),(30,5))
+                self.assertTrue(second.snapshot()['paused'])
+                self.assertEqual(second.snapshot()['focus_seconds'],60)
+                self.assertEqual(second.snapshot()['focus_repeats'],4)
+            finally:second.close()
+
+    def test_restart_during_celebration_recovers_upcoming_break_paused(self):
+        from behaviors import State
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'plan.sqlite3'
+            first=Dashboard(Config(focus_seconds=30,break_seconds=5,focus_repeats=2),path)
+            first.command('/api/timer',{'action':'start'})
+            pet=first.app.companion
+            pet.update(True,pet.timer.deadline)
+            self.assertEqual(pet.state,State.CELEBRATION)
+            first.close()
+            second=Dashboard(Config(),path)
+            try:
+                s=second.snapshot()
+                self.assertEqual((s['state'],s['cycle'],s['cycles']),('break',1,2))
+                self.assertTrue(s['paused'])
+                self.assertEqual(s['remaining'],5)
+                self.assertFalse(s['alert'])
+            finally:second.close()
+
     def test_running_session_recovers_paused_without_counting_downtime(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'sessions.sqlite3'

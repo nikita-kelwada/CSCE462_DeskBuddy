@@ -70,7 +70,7 @@ Open the app on your phone (above). Short timers: focus = 20 s, break = 5 s.
 
 | Tab | What is there |
 |---|---|
-| **Focus** | Focus timer (25/45/60 min or **Custom** for any 1–120 min, **Start focus**, **Reset**, **Got it, taking a break**), tasks, recent sessions |
+| **Focus** | Focus timer (**Timer settings** for lengths and study plans, **Start focus**, **Reset**, **Got it, taking a break**), tasks, recent sessions |
 | **Robot** | **Stop robot**, **Reset safety**, arrow pad (hold to drive at fixed power), **Face person**, **Park**, **Follow person**, sensor readings, **Simulation controls** (tap to expand), **Robot activity** log |
 | **Settings** | Volume, presence reminders, automatic facing |
 
@@ -161,7 +161,7 @@ Connect your phone (section 0), then in order:
    but reversing still works. Same for the back.
 5. **Follow**: **Follow person**. It searches in small turns, curves toward you, stops ~25 cm
    away, and turns to face you if you move sideways.
-6. **Full session**: Focus → **Custom** → 1 → **Set** for a quick test →
+6. **Full session**: Focus → **Timer settings** → short focus/break lengths and 2 cycles → **Save settings** →
    **Start focus**. It stays parked during focus, celebrates, then reminds you to take a break
    until you double tap. With **Follow person** on it also wiggles and drives over to you.
 7. **Display**: view the vertical screen directly. Keep `mirror: false`; if mounted upside
