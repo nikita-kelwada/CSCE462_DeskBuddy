@@ -15,7 +15,7 @@ Implemented and covered by automated checks:
 - Directional cliff protection for the current robot, emergency stop and fault handling.
 - Following, bounded facing, approach animation and break/session reactions.
 - Spendable XP, idempotent focus/break/task rewards, abandonment penalties and permanent avatar unlocks.
-- Responsive Shop and live avatar idle/approach selection; existing states retain fallback clips.
+- Responsive Shop and live avatar idle/approach/sitting selection; shared focus, break, waiting and celebration effects use the equipped cat. Box/sleep keep original artwork.
 - A single controller owning hardware, local web API, cat display and sound.
 - Read-only preflight and separately runnable component/hardware diagnostics.
 

@@ -68,14 +68,21 @@ into new files or regenerated.
 | Christmas | `Xmas` | `Idle2Cattt.png` (14) | `JumpCatttt.png` (13) |
 
 Mochi retains `assets/cats/MochiFree/Idle.png` (10 frames) and the existing
-`assets/cats/Siamese/JumpCatttt.png` (13 frames). All original box/sitting/sleeping
-and celebration fallback clips remain available. Equipping replaces **idle and
-approach only**; when another behavior lacks avatar-specific assets, its existing
-artwork stays in use. A sleeping cat, for example, keeps the existing sleep clip
-until it wakes. Live idle/approach clips change on the next display render, without
-restarting the controller, changing companion state, or altering the timer.
+`assets/cats/Siamese/JumpCatttt.png` (13 frames). Equipping replaces idle,
+approach, and the static sitting pose (the first frame of that avatar's own idle
+strip, just as the original sitting pose was derived from Mochi idle).
 
-The Pygame display loads a selected pair lazily on its main thread, preserves
+Focus books/page turns, greeting sparkles/text, break and waiting text, reactions,
+XP popups and celebration confetti/bouncing are shared effects on the equipped cat.
+Waiting uses that cat's idle pose. Celebration uses its idle animation when it
+has no dedicated celebration sheet; it does not substitute the default cat or
+box. The original distinct **box and sleeping** clips remain exceptions, available
+with their original artwork. No sprite sheets are generated or recolored.
+
+Changes apply on the next display render without restarting the controller or
+altering the timer. A sleeping cat keeps the existing sleep clip until it wakes.
+
+The Pygame display loads selected clips lazily on its main thread, preserves
 64×64 normalized canvases, nearest-neighbor scaling, alpha, and visible-artwork
 centering. The web previews animate the actual idle PNGs via CSS at 8 FPS; they
 are not a camera stream or a mirror of the physical display.
@@ -101,7 +108,7 @@ dashboard lock continues to serialize requests within the controller.
 `deskbuddy/avatars.py` defines the inspected manifest; `rewards.py` owns ledger
 and shop storage. `behaviors.py` only emits productivity outcome events;
 `web_app.py` settles/persists them and connects shop commands to display selection.
-`catmega_assets.py` and `catmega_character.py` load and apply the two clips. No
+`catmega_assets.py` and `catmega_character.py` load and apply the selected clips. No
 hardware configuration, GPIO mapping, navigation, motors or safety code changes
 are required. Currency is managed by the normal `web_app.py` deployment; the
 standalone animation preview remains a nonpersistent visual demo.
@@ -132,8 +139,8 @@ scripts/start_deskbuddy.sh
 3. Watch the HDMI display while it is idle: the selected idle clip changes without
    restarting. Its movement clip is used whenever the existing approach behavior
    runs; use the project's established supported-chassis motion test procedure.
-   No movement is initiated by buying/equipping itself. Other state artwork falls
-   back as described above.
+   No movement is initiated by buying/equipping itself. Shared effects use that same cat; box and sleeping artwork remain the
+   documented exceptions.
 4. Set one focus cycle to 1 minute and a short break, then finish both phases, acknowledging the waiting break with a tap or
    **Start break**:
    receive 1 focus XP and 5 break XP. Pause/resume adds nothing. Reset another

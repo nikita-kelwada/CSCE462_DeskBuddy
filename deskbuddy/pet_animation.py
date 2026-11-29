@@ -41,6 +41,7 @@ class PetAnimationBehavior:
         self.elapsed = self.last_activity = 0.0
         self.focus_active = False
         self.waiting_active = False   # companion WAITING (user left the desk): cat sits in its box
+        self.waiting_animation = 'box'  # the integrated display can keep the equipped cat visible instead
         self.approaching = False
         self.sleep_override = None
         self.celebrating = False
@@ -84,14 +85,14 @@ class PetAnimationBehavior:
         return 'focus' if self.focus_active else 'normal'
 
     def set_waiting(self, active):
-        """While the user is away the cat waits in its box the whole time (not mixed with idle
+        """While the user is away use the configured waiting pose the whole time (not mixed with idle
         poses). Switches at once, like set_approaching, so the screen matches the state."""
         active = bool(active) and 'box' in self.manager.animations
         if active == self.waiting_active:
             return
         self.waiting_active = active
         if self.animation_name != 'sleeping' and not self.approaching and not self.celebrating:
-            self._play('box' if active else 'idle')
+            self._play(self.waiting_animation if active else 'idle')
             self.switch_after = self._next_hold()
 
     def set_focus(self, active):
@@ -173,8 +174,8 @@ class PetAnimationBehavior:
                 self.switch_after = self._next_hold()
             return
         if self.waiting_active:
-            if self.animation_name != 'box':
-                self._play('box')
+            if self.animation_name != self.waiting_animation:
+                self._play(self.waiting_animation)
             return
         if self.elapsed + 1e-9 >= self.switch_after:
             choices,weights = (self.focus_choices,self.focus_weights) if self.focus_active else (self.choices,self.weights)

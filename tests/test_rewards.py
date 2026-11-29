@@ -348,8 +348,10 @@ class AvatarAssetsTests(unittest.TestCase):
         character.draw(pygame,surface,companion,.1)
         self.assertEqual(character.avatar_id,'black')
         self.assertEqual(len(character.behavior.manager.player.clip.frames),7)
-        for key in ('box','sleeping','sitting'):
+        for key in ('box','sleeping'):
             self.assertIs(character.assets.animations[key],base[key])
+        self.assertIs(character.assets.animations['sitting'].frames[0],character.assets.animations['idle'].frames[0])
+        self.assertIsNot(character.assets.animations['sitting'],base['sitting'])
         companion.approaching=True
         character.draw(pygame,surface,companion,.2)
         self.assertEqual(character.behavior.animation_name,'approach')
@@ -361,3 +363,72 @@ class AvatarAssetsTests(unittest.TestCase):
         companion.avatar_id=DEFAULT_AVATAR
         character.draw(pygame,surface,companion,.4)
         self.assertIs(character.behavior.manager.player.clip,base['approach'])
+        self.assertIs(character.assets.animations['sitting'],base['sitting'])
+
+    def test_shared_state_effects_and_sitting_use_each_equipped_avatar(self):
+        import pygame
+        from deskbuddy.catmega_character import CatMegaCharacter
+        from deskbuddy.behaviors import Companion
+        from deskbuddy.paths import CATS
+        for avatar_id in AVATARS:
+            character=CatMegaCharacter(Config(),CATS)
+            pet=Companion(Config(),0)
+            pet.avatar_id=avatar_id
+            surface=pygame.Surface((800,480))
+            for index,state in enumerate((State.IDLE,State.GREETING,State.FOCUS,State.BREAK,State.WAITING)):
+                with self.subTest(avatar=avatar_id,state=state):
+                    now=index*.1
+                    pet.transition(state,now)
+                    character.equip_avatar(avatar_id)
+                    character.behavior.manager.play('sitting',restart=True)
+                    surface.fill((0,0,0))
+                    character.draw(pygame,surface,pet,now)
+                    manager=character.behavior.manager
+                    self.assertIn(manager.name,('idle','sitting'))
+                    self.assertIs(manager.player.clip,character.assets.animations[manager.name])
+                    self.assertIs(character.assets.animations['sitting'].frames[0],
+                                  character.assets.animations['idle'].frames[0])
+                    if state != State.IDLE:
+                        bare=pygame.Surface(surface.get_size());bare.fill((0,0,0))
+                        # Shared text/book effects must actually draw, not just select the clip.
+                        manager.draw(bare,scale=6,center=(400,240),center_visible=True)
+                        self.assertNotEqual(pygame.image.tobytes(surface,'RGB'),pygame.image.tobytes(bare,'RGB'))
+
+    def test_celebration_keeps_equipped_cat_and_can_switch_mid_celebration(self):
+        import pygame
+        from deskbuddy.catmega_character import CatMegaCharacter
+        from deskbuddy.behaviors import Companion
+        from deskbuddy.paths import CATS
+        character=CatMegaCharacter(Config(),CATS)
+        pet=Companion(Config(),0);pet.avatar_id='black';pet.person_present=True
+        pet.transition(State.CELEBRATION,0)
+        character.previous_sessions=0;pet.sessions=1
+        surface=pygame.Surface((800,480))
+        for i in range(60):
+            if i==40:pet.avatar_id='siamese'
+            surface.fill((0,0,0))
+            character.draw(pygame,surface,pet,i*.05)
+            self.assertEqual(character.behavior.animation_name,'idle')
+            self.assertEqual(character.avatar_id,pet.avatar_id)
+            self.assertIs(character.behavior.manager.player.clip,character.assets.animations['idle'])
+        self.assertEqual(character.behavior.celebration_choices,('idle',))
+
+    def test_real_box_and_sleeping_poses_still_keep_original_art(self):
+        import pygame
+        from deskbuddy.catmega_character import CatMegaCharacter
+        from deskbuddy.behaviors import Companion
+        from deskbuddy.paths import CATS
+        character=CatMegaCharacter(Config(),CATS)
+        box=character.assets.animations['box'];sleep=character.assets.animations['sleeping']
+        pet=Companion(Config(),0);pet.avatar_id='black'
+        surface=pygame.Surface((800,480))
+        for i in range(32):character.draw(pygame,surface,pet,i*.05)
+        self.assertEqual(character.behavior.animation_name,'sleeping')
+        self.assertIs(character.behavior.manager.player.clip,sleep)
+        pet.avatar_id='white'
+        character.draw(pygame,surface,pet,1.6)
+        self.assertIs(character.behavior.manager.player.clip,sleep)
+        pet.transition(State.IDLE,1.7)
+        character.behavior.manager.play('box',restart=True)
+        character.draw(pygame,surface,pet,1.7)
+        self.assertIs(character.behavior.manager.player.clip,box)

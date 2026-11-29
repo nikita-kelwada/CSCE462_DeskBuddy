@@ -15,6 +15,12 @@ class CatMegaCharacter:
         self.assets = load_catmega_assets(Path(root))
         self.behavior = PetAnimationBehavior(self.assets.animations,
                                             inactivity_seconds=config.sleep_seconds)
+        # These states share overlays, not separate cat artwork. Keep the selected
+        # cat underneath waiting text and confetti; reserve box/sleep for their own poses.
+        self.behavior.waiting_animation = 'idle'
+        self.default_celebration_choices = tuple(name for name in ('dance','excited')
+                                                 if name in self.assets.animations) or ('idle',)
+        self.behavior.celebration_choices = self.default_celebration_choices
         self.previous_time = None
         self.previous_sessions = None
         self.previous_state = None
@@ -24,7 +30,7 @@ class CatMegaCharacter:
         self.task_xp, self.habit_xp = config.task_xp, config.habit_xp
         self.avatar_id = DEFAULT_AVATAR
         self.avatar_clips = {DEFAULT_AVATAR: {name:clip for name,clip in self.assets.animations.items()
-                                            if name in ('idle','approach')}}
+                                            if name in ('idle','sitting','approach')}}
 
     def equip_avatar(self, avatar_id):
         """Called on the display thread; keep behavior state and unaffected clips intact."""
@@ -33,13 +39,17 @@ class CatMegaCharacter:
         if avatar_id not in self.avatar_clips:
             self.avatar_clips[avatar_id] = load_avatar_animations(
                 avatar_id, idle_fps=self.assets.animations['idle'].fps,
-                movement_fps=self.assets.animations.get('approach',self.assets.animations['idle']).fps)
+                movement_fps=self.assets.animations.get('approach',self.assets.animations['idle']).fps,
+                sitting_fps=self.assets.animations['sitting'].fps)
         clips = self.avatar_clips[avatar_id]
         self.assets.animations.update(clips)
         manager = self.behavior.manager
         manager.animations.update(clips)
+        self.behavior.celebration_choices = self.default_celebration_choices if avatar_id == DEFAULT_AVATAR else ('idle',)
         if manager.name in clips:
             manager.play(manager.name,restart=True)
+        elif self.behavior.celebrating and manager.name not in self.behavior.celebration_choices:
+            manager.play(self.behavior.celebration_choices[0],restart=True)
         self.avatar_id = avatar_id
 
     def earned_xp(self, amount, *, now=None):

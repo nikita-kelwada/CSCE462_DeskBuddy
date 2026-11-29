@@ -20,9 +20,11 @@ The Siamese source note is retained alongside its PNG.
 
 Approach loops only while the follower actually drives both wheels forward.
 Stopping, reversing or turning in place restores the original ambient cat. Idle,
-sitting and occasional box poses remain the normal pool. Focus does not replace
-that pool with the Siamese cat. Missing optional dance/excited clips use the box
-celebration fallback rather than invented sprite frames.
+sitting and occasional box poses remain the normal pool. Focus retains the
+equipped avatar; approaching uses that avatar's movement strip. The integrated display keeps celebration effects on the equipped cat, using its
+idle clip when no dedicated celebration sheet exists. Box/sleeping remain distinct
+original-art poses. Waiting uses the equipped idle cat with its shared question
+mark and waiting text.
 
 `deskbuddy/cat_effects.py` adds greetings, reactions, confetti and the page-turning
 book used during focus. `deskbuddy/display_overlays.py` renders the larger focus

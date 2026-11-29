@@ -15,8 +15,8 @@ DEFAULT_FPS = {'idle':8, 'box':6, 'sleeping':3, 'sitting':1, 'approach':10,
 OPTIONAL_CLIPS = ('dance','excited','waiting','licking','chilling','box1','box2')
 
 
-def load_avatar_animations(avatar_id, *, idle_fps=8, movement_fps=10):
-    """Only replace idle and approach; all remaining states retain the base pack."""
+def load_avatar_animations(avatar_id, *, idle_fps=8, movement_fps=10, sitting_fps=1):
+    """Use the selected strips, including the existing first-idle-frame sitting pose."""
     avatar = avatar_for(avatar_id)
     clips = {}
     for kind, name, frames, rate in (('idle','idle',avatar.idle_frames,idle_fps),
@@ -24,6 +24,7 @@ def load_avatar_animations(avatar_id, *, idle_fps=8, movement_fps=10):
         sheet = SpriteSheet(avatar.path(kind), (frames*32,32))
         clips[name] = AnimationClip(tuple(pixel_scale(frame,factor=2)
                                          for frame in sheet.horizontal_strip((32,32),frames)),rate)
+    clips['sitting'] = AnimationClip((clips['idle'].frames[0],),sitting_fps)
     return clips
 
 # Rectangles are (x, y, width, height) in ORIGINAL PNG pixels. This is a per-region
