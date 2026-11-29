@@ -1,5 +1,8 @@
 # Mobile Holographic Desk Companion
 
+> **New here?** Follow [docs/SETUP_STEPS.md](docs/SETUP_STEPS.md) (simulation → camera → full robot).
+> How the integrated robot works: [docs/DESKBUDDY.md](docs/DESKBUDDY.md).
+
 Python controller for a CSCE 462 Raspberry Pi 3B+ desktop robot. Simulation is the
 default. It includes motor planning, independent safety monitoring, threaded vision
 and range sensing, six companion states, study timers, a pixel-art cat loaded from

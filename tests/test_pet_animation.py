@@ -268,7 +268,7 @@ class DisplayContractTests(unittest.TestCase):
         from behaviors import Companion,State
         from config import Config
         from display import Display
-        config=Config(width=320,height=240)
+        config=Config(width=320,height=240,fullscreen=False)
         display=Display(config)
         try:
             companion=Companion(config,0);companion.transition(State.IDLE,0)

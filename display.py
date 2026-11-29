@@ -64,13 +64,38 @@ class PlaceholderCharacter:
 
 class Display:
     def __init__(self, config, character=None):
+        import os
         import pygame
         self.pygame, self.config = pygame, config
-        pygame.display.init()
         pygame.font.init()
-        self.screen = pygame.display.set_mode((config.width, config.height), pygame.FULLSCREEN if config.fullscreen else 0)
+        # Started over SSH (e.g. a VS Code remote terminal)? Then there is no display in the
+        # environment and the window would open nowhere: use the Pi's own desktop session.
+        if 'DISPLAY' not in os.environ and 'WAYLAND_DISPLAY' not in os.environ:
+            runtime = os.environ.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+            if os.path.exists(os.path.join(runtime, 'wayland-0')):
+                os.environ['WAYLAND_DISPLAY'] = 'wayland-0'
+            if os.path.exists('/tmp/.X11-unix/X0'):
+                os.environ['DISPLAY'] = ':0'
+        if config.fullscreen:
+            # As in test_ev.py: use the screen's native size; without a desktop fall back to kmsdrm.
+            self.screen = None
+            for driver in (None, 'kmsdrm'):
+                if driver:
+                    os.environ['SDL_VIDEODRIVER'] = driver
+                try:
+                    pygame.display.init()
+                    self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+                    break
+                except pygame.error:
+                    pygame.display.quit()
+            if self.screen is None:
+                raise RuntimeError('Could not open the HDMI display fullscreen')
+            pygame.mouse.set_visible(False)
+        else:
+            pygame.display.init()
+            self.screen = pygame.display.set_mode((config.width, config.height))
         pygame.display.set_caption("Holographic Desk Companion — simulation controls in README")
-        self.canvas = pygame.Surface((config.width, config.height))
+        self.canvas = pygame.Surface(self.screen.get_size())
         self.font = pygame.font.Font(None, 22)
         if character is not None:
             self.character = character
@@ -94,6 +119,8 @@ class Display:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 actions.append('quit')
+            elif event.type in (getattr(pygame, 'VIDEORESIZE', -1), getattr(pygame, 'WINDOWSIZECHANGED', -2)):
+                self._sync_surface()
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     actions.append('quit')
@@ -101,8 +128,18 @@ class Display:
                     actions.append(pygame.key.name(event.key))
         return actions
 
-    def render(self, companion, now, safety_reason):
+    def _sync_surface(self):
+        """The window surface is replaced when the screen changes (e.g. the desktop applies the
+        landscape rotation after we opened fullscreen). Always draw on the current one."""
+        surface = self.pygame.display.get_surface()
+        if surface is not None:
+            self.screen = surface
+        if self.screen.get_size() != self.canvas.get_size():
+            self.canvas = self.pygame.Surface(self.screen.get_size())
+
+    def render(self, companion, now, safety_reason, hint=None):
         pygame = self.pygame
+        self._sync_surface()
         self.canvas.fill(BLACK)
         self.character.draw(pygame, self.canvas, companion, now)
         label = companion.state.value
@@ -114,15 +151,30 @@ class Display:
         if not getattr(self.character, 'cat_only', False):
             self.canvas.blit(self.font.render(label, True, CYAN), (18, 14))
             if safety_reason:
-                self.canvas.blit(self.font.render('STOP: ' + safety_reason, True, PINK), (18, self.config.height - 28))
+                self.canvas.blit(self.font.render('STOP: ' + safety_reason, True, PINK), (18, self.canvas.get_height() - 28))
+        if hint:
+            # Drawn before mirroring so it reads correctly through the reflector.
+            size = max(16, min(30, self.canvas.get_height() // 14))
+            if getattr(self, 'hint_font_size', None) != size:
+                self.hint_font = self.pygame.font.Font(None, size)
+                self.hint_font_size = size
+            text = self.hint_font.render(hint, True, WHITE)
+            if text.get_width() > self.canvas.get_width() - 8:
+                text = self.pygame.transform.smoothscale(text, (self.canvas.get_width() - 8,
+                    max(1, text.get_height() * (self.canvas.get_width() - 8) // text.get_width())))
+            self.canvas.blit(text, text.get_rect(midbottom=(self.canvas.get_width() // 2, self.canvas.get_height() - 4)))
         image = self.canvas
         if self.mirror:
             image = pygame.transform.flip(image, True, False)
         if self.rotate:
             image = pygame.transform.rotate(image, 180)
-        self.screen.fill(BLACK)
-        self.screen.blit(image, (self.config.offset_x, self.config.offset_y))
-        pygame.display.flip()
+        try:
+            self.screen.fill(BLACK)
+            self.screen.blit(image, (self.config.offset_x, self.config.offset_y))
+            pygame.display.flip()
+        except pygame.error:
+            # Surface invalidated mid-frame by a screen change: pick up the new one, skip this frame.
+            self.screen = pygame.display.get_surface() or self.screen
 
     def close(self):
         # Closing only the LED window must not shut down the robot speaker mixer.

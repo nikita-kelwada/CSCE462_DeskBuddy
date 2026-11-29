@@ -56,7 +56,7 @@ class PhoneAccessTests(unittest.TestCase):
         self.assertEqual(self.request('POST','/api/pair',{'code':self.server.pair_code},origin='http://untrusted.example')[0],403)
         status,_,cookie=self.request('POST','/api/pair',{'code':self.server.pair_code})
         self.assertEqual(status,200)
-        for flag in ('HttpOnly','SameSite=Strict','Path=/','Max-Age=43200'):
+        for flag in ('HttpOnly','SameSite=Strict','Path=/','Max-Age=2592000'):
             self.assertIn(flag,cookie)
         self.assertEqual(self.request('GET','/api/state',host='untrusted.example:8000')[0],403)
 

@@ -108,7 +108,22 @@ class MotorController:
         self.output = STOP
         self.last_command = time.monotonic() if now is None else now
         self.last_update = self.last_command
+        # Directional cliff interlock (cliff_mode='directional'), as in test_ev.py:
+        # a front edge forbids any wheel turning forward, a back edge any wheel turning backward.
+        self.front_edge = self.back_edge = False
         self.driver.write(STOP)
+
+    def blocked(self, motion):
+        return ((self.front_edge and (motion.left > 0 or motion.right > 0)) or
+                (self.back_edge and (motion.left < 0 or motion.right < 0)))
+
+    def set_edges(self, front, back):
+        """Called by the safety worker / GPIO edge callback. Brakes at once if now unsafe."""
+        with self.lock:
+            self.front_edge, self.back_edge = bool(front), bool(back)
+            if self.blocked(self.output):
+                self.output = STOP
+                self.driver.write(STOP)
 
     def emergency_stop(self):
         with self.lock:
@@ -129,7 +144,7 @@ class MotorController:
                 raise ValueError('Invalid motor command')
             dt = min(max(0, now - self.last_update), 0.1)
             self.last_update = self.last_command = now
-            if self.inhibited or motion == STOP:
+            if self.inhibited or motion == STOP or self.blocked(motion):
                 output = STOP
             else:
                 step = self.config.acceleration * dt

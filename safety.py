@@ -17,16 +17,26 @@ class SafetyMonitor:
         self.last_check = None
         self.previous_edges = None
         self.previous_ir = None
+        self.front_edge = self.back_edge = False
+        # latched faults (operator stop, controller crash) always need an explicit reset;
+        # with config.auto_rearm every other fault clears itself once readings are healthy.
+        self.latched = False
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name='safety', daemon=True)
 
-    def trip(self, reason):
+    def trip(self, reason, *, latch=False):
         with self.lock:
             if self.reason != reason:
                 log.warning('Safety stop: %s', reason)
             self.reason = reason
+            self.latched = self.latched or latch
             self.healthy_since = None
             self.motors.emergency_stop()
+
+    def _edges(self, edges):
+        front = any(v for k, v in edges.items() if not k.startswith(('rear', 'back')))
+        back = any(v for k, v in edges.items() if not k.startswith('front'))
+        return front, back
 
     def check(self, now=None):
         with self.lock:
@@ -41,10 +51,18 @@ class SafetyMonitor:
                 person = self.camera.snapshot()
                 if now is None:
                     now = time.monotonic()
-                if (not edges or (self.config.cliff_pins and set(edges) != set(self.config.cliff_pins))
-                        or any(type(value) is not bool for value in edges.values())):
+                directional = self.config.cliff_mode == 'directional'
+                valid_edges = not (not edges or (self.config.cliff_pins and set(edges) != set(self.config.cliff_pins))
+                                   or any(type(value) is not bool for value in edges.values()))
+                if directional:
+                    front, back = self._edges(edges) if valid_edges else (True, True)
+                    self.front_edge, self.back_edge = front, back
+                    self.motors.set_edges(front, back)
+                if not valid_edges:
                     fault = 'Cliff sensor invalid'
-                elif any(edges.values()):
+                elif directional and self.front_edge and self.back_edge:
+                    fault = 'Edges front and back: robot lifted? Put it back on the desk'
+                elif not directional and any(edges.values()):
                     fault = 'Desk edge detected; reposition manually'
                 elif (set(obstacles) != set(self.config.ir_pins) and bool(self.config.ir_pins)
                       or any(type(value) is not bool for value in obstacles.values())):
@@ -70,6 +88,11 @@ class SafetyMonitor:
                     return False
                 if self.healthy_since is None:
                     self.healthy_since = now
+                if (self.reason and self.config.auto_rearm and not self.latched
+                        and now - self.healthy_since >= self.config.safe_settle):
+                    log.info('Safety auto re-arm after: %s', self.reason)
+                    self.reason = ''
+                    self.motors.arm(now)
                 return True
             except Exception:
                 log.exception('Safety sensor failure')
@@ -85,6 +108,7 @@ class SafetyMonitor:
                     or now - self.healthy_since < self.config.safe_settle):
                 return False
             self.reason = ''
+            self.latched = False
             self.motors.arm(now)
             log.info('Safety reset; motor commands enabled')
             return True

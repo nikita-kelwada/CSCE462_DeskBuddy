@@ -126,7 +126,7 @@ class DashboardTests(unittest.TestCase):
         while not self.dashboard.snapshot()['sessions'] and time.monotonic() < until:
             time.sleep(.03)
         state = self.dashboard.snapshot()
-        self.assertEqual(state['state'], 'break')
+        self.assertIn(state['state'], ('celebration', 'break'))
         self.assertEqual(len(state['sessions']), 1)
         self.assertEqual(state['sessions'][0]['task_title'], 'Focus task')
         self.assertEqual(state['today']['sessions'], 1)
@@ -135,6 +135,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(self.dashboard.snapshot()['sessions']), 1)
 
     def test_motion_requires_reset_and_edge_latches(self):
+        self.assertFalse(self.dashboard.snapshot()['robot']['moving'])
         self.request('POST', '/api/robot', {'action':'up'})
         time.sleep(.08)
         self.assertEqual(self.dashboard.snapshot()['robot']['left'], 0)
@@ -143,11 +144,13 @@ class DashboardTests(unittest.TestCase):
         self.request('POST', '/api/robot', {'action':'up'})
         time.sleep(.08)
         self.assertGreater(self.dashboard.snapshot()['robot']['left'], 0)
+        self.assertTrue(self.dashboard.snapshot()['robot']['moving'])   # walking tag on the page
         self.request('POST', '/api/robot', {'action':'edge'})
         time.sleep(.05)
         state = self.dashboard.snapshot()['robot']
         self.assertTrue(state['inhibited'])
         self.assertEqual(state['left'], 0)
+        self.assertTrue(state['moving'])                                  # stays on briefly after a stop
         self.assertEqual(self.request('POST', '/api/robot', {'action':'reset'})[0], 400)
         self.request('POST', '/api/robot', {'action':'edge'})
         time.sleep(.6)

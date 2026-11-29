@@ -62,7 +62,7 @@ class OverlayRenderingTests(unittest.TestCase):
         from behaviors import Companion,State
         from config import Config
         from display import Display
-        self.config=Config()
+        self.config=Config(fullscreen=False)
         self.display=Display(self.config)
         self.pet=Companion(self.config,10)
         self.pet.transition(State.FOCUS,10)

@@ -1,4 +1,16 @@
-"""Companion state and animation events; no GPIO, audio, or display dependencies."""
+"""Companion state and animation events; no GPIO, audio, or display dependencies.
+
+Use cases (One Pager):
+  Greeting          SLEEPING/WAITING + person arrives (camera or proximity) -> GREETING -> IDLE
+  Focus companion   start focus (web app / F key) -> FOCUS with a calm studying animation
+  Session complete  focus timer ends -> CELEBRATION (special animation + sound)
+  Break reminder    -> BREAK: reminder animation + repeating sound until acknowledged
+                    (double tap or web button), for at most break_alert_seconds
+  Presence          person gone away_seconds while IDLE -> WAITING; returns -> "welcome back"
+  Idle / sleep      no activity for sleep_seconds -> SLEEPING
+  Tap               1 tap = happy, 2 taps = excited (or acknowledge), 3 = purr; waking = surprised
+                    (4+ taps are handled by the app: show the phone address on screen)
+"""
 from enum import Enum
 import logging
 from timer import Countdown
@@ -13,17 +25,26 @@ class State(str, Enum):
     FOCUS = 'focus'
     BREAK = 'break'
     CELEBRATION = 'celebration'
+    WAITING = 'waiting'  # appended last: number keys 1-6 keep their original meaning
 
 
 class Companion:
+    REACTION_SECONDS = 1.5
+
     def __init__(self, config, now):
         self.config = config
         self.state = State.SLEEPING
         self.entered = self.last_activity = now
         self.person_present = False
+        self.absent_since = now
         self.timer = Countdown()
         self.sessions = 0
         self.react_until = 0.0
+        self.reaction = None  # happy / surprised / excited / notice, shown while now < react_until
+        self.greeting_kind = 'hello'
+        self.celebrate_then_break = False
+        self.alert_until = 0.0
+        self.next_alert = 0.0
         self.sounds = []
 
     def transition(self, state, now):
@@ -31,25 +52,71 @@ class Companion:
         if self.state == state:
             return
         log.info('State %s -> %s', self.state.value, state.value)
-        self.state, self.entered, self.last_activity = state, now, now
+        previous = self.state
+        self.state, self.entered = state, now
+        if state != State.WAITING:   # waiting is not activity: keep counting toward sleep
+            self.last_activity = now
         self.timer.cancel()
+        self.alert_until = 0.0
+        if state != State.CELEBRATION:
+            self.celebrate_then_break = False
         if state == State.FOCUS:
             self.timer.start(self.config.focus_seconds, now)
         elif state == State.BREAK:
             self.timer.start(self.config.break_seconds, now)
-        sound = {State.GREETING: 'greeting', State.BREAK: 'notification', State.CELEBRATION: 'celebration'}.get(state)
+            self.alert_until = now + self.config.break_alert_seconds
+            self.next_alert = now + self.config.break_alert_interval
+        elif state == State.IDLE and previous == State.BREAK:
+            self.sounds.append('break_over')
+        sound = {State.GREETING: 'greeting', State.BREAK: 'break_alert',
+                 State.CELEBRATION: 'celebration'}.get(state)
         if sound:
             self.sounds.append(sound)
+
+    def react(self, kind, now, seconds=None):
+        self.reaction = kind
+        self.react_until = now + (self.REACTION_SECONDS if seconds is None else seconds)
+
+    def alert_active(self, now):
+        return self.state == State.BREAK and now < self.alert_until
+
+    def acknowledge(self, now):
+        """Stop the break reminder. Returns True if a reminder was active."""
+        self.last_activity = now
+        if self.alert_active(now):
+            self.alert_until = 0.0
+            self.react('happy', now)
+            self.sounds.append('purr')
+            return True
+        return False
+
+    def tap(self, count, now):
+        """A finished group of `count` taps. Returns a short description for the activity feed."""
+        self.last_activity = now
+        if self.state == State.SLEEPING:
+            self.react('surprised', now)
+            self.sounds.append('surprised')
+            self.greeting_kind = 'hello'
+            self.transition(State.GREETING, now)
+            return 'Tap woke the cat up.'
+        if count == 2 and self.acknowledge(now):
+            return 'Double tap: break reminder acknowledged. Enjoy your break!'
+        if count == 1:
+            self.react('happy', now)
+            self.sounds.append('tap')
+            return 'Tap: happy cat.'
+        if count == 2:
+            self.react('excited', now)
+            self.sounds.append('excited')
+            return 'Double tap: excited cat.'
+        self.react('happy', now, 2.5)
+        self.sounds.append('purr')
+        return f'{count} taps: purring.'
 
     def interact(self, action, now):
         self.last_activity = now
         if action == 'tap':
-            self.react_until = now + 0.65
-            self.sounds.append('tap')
-            if self.state == State.SLEEPING:
-                self.transition(State.GREETING, now)
-            elif self.state == State.BREAK:
-                self.transition(State.CELEBRATION, now)
+            self.tap(1, now)
         elif action == 'focus':
             self.transition(State.FOCUS, now)
         elif action in State._value2member_map_:
@@ -58,20 +125,31 @@ class Companion:
     def update(self, detected, now):
         if detected:
             self.last_activity = now
-        if detected and not self.person_present and self.state == State.SLEEPING:
+            self.absent_since = None
+        elif self.absent_since is None:
+            self.absent_since = now
+        if detected and not self.person_present and self.state in (State.SLEEPING, State.WAITING):
+            self.greeting_kind = 'welcome back' if self.state == State.WAITING else 'hello'
             self.transition(State.GREETING, now)
         self.person_present = detected
+        if self.alert_active(now) and now >= self.next_alert:
+            self.sounds.append('break_alert')
+            self.next_alert = now + self.config.break_alert_interval
         if self.state == State.GREETING and now - self.entered >= self.config.greeting_seconds:
             self.transition(State.IDLE, now)
         elif self.state == State.FOCUS and self.timer.expired(now):
             self.sessions += 1
-            self.transition(State.BREAK, now)
-        elif self.state == State.BREAK and self.timer.expired(now):
             self.transition(State.CELEBRATION, now)
+            self.celebrate_then_break = True
         elif self.state == State.CELEBRATION and now - self.entered >= self.config.celebration_seconds:
+            self.transition(State.BREAK if self.celebrate_then_break else State.IDLE, now)
+        elif self.state == State.BREAK and self.timer.expired(now):
             self.transition(State.IDLE, now)
-        elif self.state == State.IDLE and now - self.last_activity >= self.config.sleep_seconds:
+        elif self.state in (State.IDLE, State.WAITING) and now - self.last_activity >= self.config.sleep_seconds:
             self.transition(State.SLEEPING, now)
+        elif (self.state == State.IDLE and not detected and self.absent_since is not None
+              and now - max(self.absent_since, self.entered, self.last_activity) >= self.config.away_seconds):
+            self.transition(State.WAITING, now)
 
     def drain_sounds(self):
         result, self.sounds = self.sounds, []

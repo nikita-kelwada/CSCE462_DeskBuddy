@@ -26,6 +26,8 @@ class MockSensors:
         self.obstacles = {'front_left': False, 'front_right': False}
         self.failed = False
         self.tap_pending = False
+        self.pending_groups = []
+        self.on_edge = None  # same hook as HardwareSensors; unused in simulation
 
     def read_range(self):
         with self.lock:
@@ -40,17 +42,30 @@ class MockSensors:
             result, self.tap_pending = self.tap_pending, False
             return result
 
+    def tap_groups(self):
+        """Finished tap groups since the last call, e.g. [2] for a double tap."""
+        with self.lock:
+            groups = self.pending_groups + ([1] if self.tap_pending else [])
+            self.pending_groups, self.tap_pending = [], False
+            return groups
+
     def read_ir(self):
         with self.lock:
             return {k: None if self.failed else v for k, v in self.obstacles.items()}
 
-    def set(self, *, distance=None, edge=None, failed=None, tap=False, obstacle=None):
+    def set(self, *, distance=None, edge=None, failed=None, tap=False, obstacle=None, taps=None, rear_edge=None):
         with self.lock:
             if distance is not None:
                 self.distance_m = distance
+            if taps:
+                self.pending_groups.append(int(taps))
             if edge is not None:
                 front = next((name for name in self.edges if name.startswith('front')), next(iter(self.edges)))
                 self.edges[front] = edge
+            if rear_edge is not None:
+                rear = next((n for n in self.edges if n.startswith(('rear', 'back'))), None)
+                if rear is not None:
+                    self.edges[rear] = rear_edge
             if obstacle is not None:
                 self.obstacles['front_left'] = obstacle
             if failed is not None:
@@ -171,17 +186,28 @@ class HardwareSensors:
         config.validate(sensors_only=True)
         from gpiozero import DigitalInputDevice
         self.cliffs, self.ir, self.tap_input, self.range = {}, {}, None, None
+        self.mpu = None
+        self.on_edge = None  # set by the controller: called from the GPIO thread the instant an edge appears
         self.tap_lock = threading.Lock()
         self.tap_pending = False
         self.last_tap = -math.inf
         try:
             for name, pin in config.cliff_pins.items():
-                self.cliffs[name] = DigitalInputDevice(pin, pull_up=config.cliff_pull_up)
+                device = DigitalInputDevice(pin, pull_up=config.cliff_pull_up)
+                # Edge = logical value equal to cliff_active_state; fire on that transition.
+                if config.cliff_active_state:
+                    device.when_activated = self._edge
+                else:
+                    device.when_deactivated = self._edge
+                self.cliffs[name] = device
             self.cliff_active = config.cliff_active_state
             for name, pin in config.ir_pins.items():
                 self.ir[name] = DigitalInputDevice(pin, pull_up=config.ir_pull_up)
             self.ir_active = config.ir_active_state
-            if config.tap_pin is not None:
+            if config.tap_backend == 'mpu6050':
+                from hardware import MPUTapSource
+                self.mpu = MPUTapSource(config)
+            elif config.tap_pin is not None:
                 self.tap_input = DigitalInputDevice(config.tap_pin, pull_up=config.tap_pull_up, bounce_time=0.08)
                 if config.tap_active_state:
                     self.tap_input.when_activated = self._on_tap
@@ -191,6 +217,9 @@ class HardwareSensors:
                 self.range = VL53L0XRange(config)
             elif config.tof_backend == 'hcsr04':
                 self.range = HCSR04Range(config)
+            elif config.tof_backend == 'hcsr04_gpiozero':
+                from hardware import GpiozeroRange
+                self.range = GpiozeroRange(config)
             else:
                 module, name = config.tof_factory.split(':')
                 self.range = getattr(importlib.import_module(module), name)(config)
@@ -204,10 +233,27 @@ class HardwareSensors:
             if now - self.last_tap >= 0.15:
                 self.tap_pending, self.last_tap = True, now
 
+    def _edge(self):
+        callback = self.on_edge
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                log.exception('Edge callback failed')
+
     def tap(self):
         with self.tap_lock:
             result, self.tap_pending = self.tap_pending, False
             return result
+
+    def tap_groups(self):
+        if self.mpu is not None:
+            return self.mpu.pop_groups()
+        return [1] if self.tap() else []
+
+    def set_tap_mute(self, check):
+        if self.mpu is not None:
+            self.mpu.mute_check = check
 
     def read_cliffs(self):
         return {name: bool(device.is_active == self.cliff_active) for name, device in self.cliffs.items()}
@@ -219,7 +265,7 @@ class HardwareSensors:
         return {name: bool(device.is_active == self.ir_active) for name, device in self.ir.items()}
 
     def close(self):
-        for device in list(self.cliffs.values()) + list(self.ir.values()) + [self.tap_input, self.range]:
+        for device in list(self.cliffs.values()) + list(self.ir.values()) + [self.tap_input, self.range, self.mpu]:
             if device is not None:
                 device.close()
 

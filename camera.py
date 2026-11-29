@@ -15,6 +15,9 @@ class Person:
     timestamp: float = 0.0
     valid: bool = False  # capture/detection success, including a frame with no person
     face_visible: bool | None = None  # frontal-face proxy, never a claim of cognitive attention
+    width: float = 0.0  # target box width as a fraction of the frame (a big face = close)
+    kind: str = ''  # face / side / body (YuNet tracker); '' for the HOG tracker
+    fresh: bool = True  # False = the tracker is only holding a recent box (no detection in this frame)
 
 
 class MockCamera:
@@ -28,9 +31,11 @@ class MockCamera:
     def start(self):
         pass
 
-    def set(self, *, detected=None, x=None, failed=None, face_visible=None):
+    def set(self, *, detected=None, x=None, failed=None, face_visible=None, width=None):
         with self.lock:
             self.auto = False
+            if width is not None:
+                self.width = width
             if detected is not None:
                 self.detected = detected
             if x is not None:
@@ -44,7 +49,8 @@ class MockCamera:
         with self.lock:
             now = time.monotonic()
             x = 0.65 * math.sin((now - self.started) * 0.35) if self.auto else self.x
-            return Person(self.detected, x, now, not self.failed, self.detected and self.face_visible)
+            return Person(self.detected, x, now, not self.failed, self.detected and self.face_visible,
+                          getattr(self, 'width', 0.2) if self.detected else 0.0, 'face' if self.detected else '')
 
     def close(self):
         return True

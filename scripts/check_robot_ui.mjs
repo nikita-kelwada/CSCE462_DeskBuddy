@@ -98,8 +98,8 @@ try{
   }
   await evaluate("document.querySelector('[aria-label=\"Complete Write lab report\"]').click()");
   await until("state.tasks.some(t=>t.title==='Write lab report'&&t.done)",'Task completion saved');
-  await evaluate("document.querySelector('[data-focus-minutes=\"50\"]').click()");await until('state.focus_seconds===3000','50-minute preset');
-  await evaluate("document.querySelector('[data-focus-minutes=\"25\"]').click()");await until('state.focus_seconds===1500','25-minute preset');
+  await evaluate("document.querySelector('[data-minutes=\"45\"]').click()");await until('state.focus_seconds===2700','45-minute preset');
+  await evaluate("document.querySelector('[data-minutes=\"25\"]').click()");await until('state.focus_seconds===1500','25-minute preset');
   await evaluate("document.getElementById('timer-main').click()");await until("state.state==='focus'",'Focus starts');
   await evaluate("document.getElementById('timer-main').click()");await until('state.paused','Focus pauses');
   const pausedRemaining=await evaluate('state.remaining');await delay(900);assert.equal(await evaluate('state.remaining'),pausedRemaining);

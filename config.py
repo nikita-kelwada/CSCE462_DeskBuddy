@@ -42,7 +42,7 @@ class Config:
     height: int = 480
     fps: int = 30
     character_pack: str = 'CatMegaFree'
-    fullscreen: bool = False
+    fullscreen: bool = True  # the LED/hologram screen fills the display; --windowed for a window
     mirror: bool = False
     rotate_180: bool = False
     offset_x: int = 0
@@ -80,6 +80,47 @@ class Config:
     ultrasonic_echo_protected: bool = False  # confirmed divider/level shifter on 5 V Echo
     ultrasonic_timeout: float = 0.04
     ultrasonic_min_interval: float = 0.06
+    # ---- DeskBuddy integration (values tuned with testing/test_ev.py) ----
+    # Safety: 'latch' = any edge stops everything until reset (original behaviour).
+    # 'directional' = an edge only blocks motion toward it, like test_ev.py.
+    cliff_mode: str = 'latch'
+    auto_rearm: bool = False  # clear non-operator faults automatically once healthy
+    # Companion behaviour
+    away_seconds: float = 20  # no person for this long while idle -> waiting
+    presence_range_m: float = 0.8  # something approaching inside this range = arrival
+    break_alert_seconds: float = 30  # repeat the break reminder sound for at most this long
+    break_alert_interval: float = 1.5
+    # Audio: 'pygame' tones, or 'cat' = synthesized cat sounds through aplay
+    audio_backend: str = 'pygame'
+    audio_device: str = ''  # aplay -D device for the cat backend, '' = system default
+    # Vision: 'hog' (original), 'yunet' (face DNN + Haar fallbacks from test_ev.py) or
+    # 'person' (NanoDet-Plus whole-body person detector; YuNet only as a close-up fallback)
+    vision_backend: str = 'hog'
+    yunet_model: str = 'assets/face_detection_yunet_2023mar.onnx'
+    yunet_score: float = 0.6
+    person_model: str = 'assets/person_detection_nanodet_2022nov.onnx'
+    person_score: float = 0.4     # NanoDet confidence needed for a person box
+    person_close_frac: float = 0.8  # a person box this wide (fraction of the frame) = arrived
+    camera_rotate_180: bool = False
+    camera_exposure_ev: float = 0.0
+    # Tap: 'gpio' uses tap_pin (if set); 'mpu6050' reads the IMU over I2C bus 1
+    tap_backend: str = 'gpio'
+    mpu_address: int = 0x68
+    tap_threshold: float = 0.35
+    tap_max_threshold: float = 0.8
+    # Motor driver extras for 'l298n_pwm_inputs'
+    left_trim: float = 1.0
+    right_trim: float = 1.0
+    min_duty: float = 0.0  # wheel power below this stalls -> raised to it
+    kick_seconds: float = 0.0  # full power when a wheel starts, to break static friction
+    turn_invert: bool = False  # flip if the robot turns AWAY from the person
+    # Following
+    follow_enabled: bool = False  # start with Follow on (web app can toggle it)
+    follow_target_m: float = 0.25
+    follow_speed: float = 1.0
+    face_close_frac: float = 0.45
+    search_timeout: float = 20
+    celebrate_wiggle: bool = True
 
     def validate(self, hardware=False, *, sensors_only=False):
         for name in ('task_xp','habit_xp'):
@@ -138,13 +179,44 @@ class Config:
             raise ValueError('ultrasonic_timeout must not exceed sensor_timeout')
         if self.ultrasonic_min_interval < 0.06:
             raise ValueError('Allow at least 60 ms between ultrasonic triggers')
+        choices = {'cliff_mode': ('latch', 'directional'), 'audio_backend': ('pygame', 'cat'),
+                   'vision_backend': ('hog', 'yunet', 'person'), 'tap_backend': ('gpio', 'mpu6050')}
+        for name, allowed in choices.items():
+            if getattr(self, name) not in allowed:
+                raise ValueError(f'{name} must be one of {allowed}')
+        for name in ('audio_device', 'yunet_model', 'person_model'):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f'{name} must be a string')
+        for name in ('auto_rearm', 'camera_rotate_180', 'turn_invert', 'celebrate_wiggle', 'follow_enabled'):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f'{name} must be a JSON boolean')
+        for name in ('away_seconds', 'presence_range_m', 'break_alert_seconds', 'break_alert_interval',
+                     'tap_threshold', 'tap_max_threshold', 'follow_target_m', 'search_timeout'):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'{name} must be positive and finite')
+        for name, low, high in (('left_trim', 0, 1), ('right_trim', 0, 1), ('follow_speed', 0, 1),
+                                ('yunet_score', 0, 1), ('face_close_frac', 0, 1),
+                                ('person_score', 0, 1), ('person_close_frac', 0, 1)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (float, int)) or not low < value <= high:
+                raise ValueError(f'{name} must be in ({low}, {high}]')
+        for name, high in (('min_duty', 0.95), ('kick_seconds', 0.5)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= high:
+                raise ValueError(f'{name} must be in [0, {high}]')
+        if (isinstance(self.camera_exposure_ev, bool) or not isinstance(self.camera_exposure_ev, (int, float))
+                or not -8 <= self.camera_exposure_ev <= 8):
+            raise ValueError('camera_exposure_ev must be in [-8, 8]')
+        if type(self.mpu_address) is not int or not 0 < self.mpu_address < 0x80:
+            raise ValueError('mpu_address must be a 7-bit I2C address')
         if hardware:
-            if self.motor_backend not in ('gpiozero_two_input', 'l298n_shared_enable'):
+            if self.motor_backend not in ('gpiozero_two_input', 'l298n_shared_enable', 'l298n_pwm_inputs'):
                 raise ValueError('Confirm a compatible two-input PWM motor driver in config')
             if (not isinstance(self.left_pins, list) or not isinstance(self.right_pins, list)
                     or len(self.left_pins) != 2 or len(self.right_pins) != 2):
                 raise ValueError('Configure both motor pin pairs')
-            if self.motor_backend == 'l298n_shared_enable' and self.motor_enable_pin is None:
+            if self.motor_backend in ('l298n_shared_enable', 'l298n_pwm_inputs') and self.motor_enable_pin is None:
                 raise ValueError('Configure the shared L298N ENA/ENB motor_enable_pin')
             if not self.cliff_pins or not self.footprint_verified:
                 raise ValueError('Configure cliff sensors and verify full swept footprint coverage')
@@ -153,8 +225,8 @@ class Config:
         if hardware or sensors_only:
             if not self.cliff_pins:
                 raise ValueError('Configure cliff sensor inputs')
-            if self.tof_backend not in ('vl53l0x', 'hcsr04', 'plugin'):
-                raise ValueError('Select a confirmed range backend (vl53l0x, hcsr04, or plugin)')
+            if self.tof_backend not in ('vl53l0x', 'hcsr04', 'hcsr04_gpiozero', 'plugin'):
+                raise ValueError('Select a confirmed range backend (vl53l0x, hcsr04, hcsr04_gpiozero, or plugin)')
             if self.tof_backend == 'plugin' and ':' not in self.tof_factory:
                 raise ValueError('tof_factory must be module:function')
             pins = list(self.cliff_pins.values()) + list(self.ir_pins.values())
@@ -162,11 +234,11 @@ class Config:
                 pins += self.left_pins + self.right_pins
                 if self.motor_enable_pin is not None:
                     pins.append(self.motor_enable_pin)
-            if self.tof_backend == 'hcsr04':
+            if self.tof_backend in ('hcsr04', 'hcsr04_gpiozero'):
                 if not self.ultrasonic_echo_protected:
                     raise ValueError('Confirm HC-SR04 Echo voltage protection before GPIO access')
                 pins += [self.ultrasonic_trigger_pin, self.ultrasonic_echo_pin]
-            if self.tap_pin is not None:
+            if self.tap_pin is not None and self.tap_backend == 'gpio':
                 pins.append(self.tap_pin)
             if any(type(p) is not int or not 0 <= p <= 27 for p in pins) or len(set(pins)) != len(pins):
                 raise ValueError('Pins must be unique BCM GPIO numbers 0..27; represent a shared pair as one named input')

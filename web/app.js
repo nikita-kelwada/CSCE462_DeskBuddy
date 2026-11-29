@@ -34,6 +34,7 @@ function clock(seconds){const n=Math.max(0,Math.ceil(seconds));return `${String(
 function accept(next){
   state=next;receivedAt=performance.now();connectionStatus(!next.error,next.error?'Controller stopped':'Connected');
   const hardware=next.mode==='hardware',liveCamera=next.camera_mode==='live',r=next.robot;
+  $('ack-button').hidden=!next.alert;
   $('mode-tag').textContent=hardware?'HARDWARE':'SIMULATION';$('robot-mode').textContent=hardware?'HARDWARE':'SIMULATION';
   $('mode').textContent=hardware?'Raspberry Pi hardware':liveCamera?'Live detection · simulated wheels':'Simulation';
   $('simulation-controls').hidden=hardware;
@@ -43,6 +44,7 @@ function accept(next){
   $('safety-title').textContent=next.error?'Controller stopped':r.inhibited?'Movement locked':'Controls enabled';
   $('safety-reason').textContent=next.error||r.reason||'Safety sensors healthy.';
   $('safety-status').classList.toggle('ready',!r.inhibited&&!next.error);
+  $('moving-tag').hidden=!r.moving;
   $('follow-button').textContent=r.follow?'Stop following':'Follow person';$('follow-button').setAttribute('aria-pressed',String(r.follow));
   $('camera-target').textContent=!r.camera_valid?'Detection unavailable':r.person?'Person detected':'No person detected';
   $('hardware-note').textContent=hardware?'Real motor outputs. Sensor faults lock all movement.':'Simulated wheels and sensors. No physical outputs.';
@@ -52,7 +54,7 @@ function accept(next){
   for(const b of document.querySelectorAll('[data-drive]'))b.disabled=!connected||r.inhibited||!!next.error||b.dataset.drive==='down'&&!r.reverse_allowed;
   $('face-me').disabled=r.inhibited||!!next.error;
   if(driving&&(r.inhibited||next.drive_epoch!==driveLeaseEpoch))endDrive();
-  renderSensors('cliff-sensors',r.edges,'edge');renderSensors('ir-sensors',r.ir,'obstacle');
+  renderSensors('cliff-sensors',r.edges,'edge');
   $('focus-total').textContent=Math.round(next.today.seconds/60);$('session-total').textContent=next.today.sessions;$('task-total').textContent=next.today.completed_tasks;
   const selected=next.tasks.find(t=>t.id===next.active_task);
   $('working-task').textContent=selected?selected.title:'Open focus';
@@ -128,27 +130,61 @@ function renderSensors(id,values,label){
   const list=$(id);list.replaceChildren();if(!Object.keys(values).length){list.append(element('span','Not configured','sensor-empty'));return;}
   for(const [name,value]of Object.entries(values))list.append(element('span',`${name.replaceAll('_',' ')} · ${value===false?'clear':value===true?label:'invalid'}`,`sensor-chip${value!==false?' fault':''}`));
 }
+// Preset durations per tab (minutes). The presets, Custom button and custom form follow the selected tab.
+const PRESETS={focus:[25,45,60],break:[5,10,15]};
+const durationKey=mode=>mode==='focus'?'focus_seconds':'break_seconds';
+const modeName=mode=>mode==='focus'?'Focus':'Break';
+const minutesText=seconds=>`${+(seconds/60).toFixed(1)} min`;
+function timerMode(){return state&&['focus','break'].includes(state.state)?state.state:selectedMode;}
+// Break follows focus: focus preset N -> break preset N; a custom focus -> a custom break (focus / 5,
+// like 25 -> 5) that stays marked Custom until the break is changed on the Break tab.
+let breakCustom=false;try{breakCustom=localStorage.getItem('break-custom')==='1';}catch(e){}
+function setBreakCustom(value){breakCustom=value;try{localStorage.setItem('break-custom',value?'1':'0');}catch(e){}}
+function setDuration(mode,seconds,custom=false){
+  const body={focus_seconds:state.focus_seconds,break_seconds:state.break_seconds};body[durationKey(mode)]=seconds;
+  let linked=custom;
+  if(mode==='focus'){
+    const index=PRESETS.focus.indexOf(seconds/60);linked=index<0;
+    body.break_seconds=linked?Math.max(1,Math.round(seconds/300))*60:PRESETS.break[index]*60;
+  }
+  return command('settings',body).then(ok=>{if(ok){setBreakCustom(linked);updateTimer();}return ok;});
+}
+function closeCustom(){$('custom-focus-form').hidden=true;$('custom-focus-button').setAttribute('aria-expanded','false');}
 function updateTimer(){
   if(!state)return;const active=['focus','break'].includes(state.state),mode=active?state.state:selectedMode;
   const total=active?state.timer_seconds:mode==='focus'?state.focus_seconds:state.break_seconds;
   const remaining=active?state.remaining-(state.paused?0:(performance.now()-receivedAt)/1000):total;
   $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${active&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
   $('timer-state').textContent=state.paused?'PAUSED':active?mode.toUpperCase():'READY';
-  $('timer-caption').textContent=state.paused?'Session paused.':active?mode==='focus'?'Focus session active.':'Break session active.':'Choose a task or start an open session.';
+  $('timer-caption').textContent=state.paused?'Session paused.':active?mode==='focus'?'Focus session active.':'Break session active.':`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}`;
   const button=$('timer-main'),icon=element('span','',`pixel-icon ${active&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
   const label=active?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
   if(button.dataset.label!==label){button.replaceChildren(icon,document.createTextNode(label));button.dataset.label=label;}
-  for(const preset of document.querySelectorAll('[data-focus-minutes]')){preset.disabled=active;preset.setAttribute('aria-pressed',String(Number(preset.dataset.focusMinutes)*60===state.focus_seconds));}
+  const current=state[durationKey(mode)],presets=PRESETS[mode];
+  $('timer-presets').setAttribute('aria-label',`${modeName(mode)} duration`);
+  for(const preset of document.querySelectorAll('[data-preset]')){
+    const minutes=presets[Number(preset.dataset.preset)],text=`${minutes} min`;
+    preset.dataset.minutes=minutes;if(preset.textContent!==text)preset.textContent=text;
+    preset.disabled=active;preset.setAttribute('aria-pressed',String(!(mode==='break'&&breakCustom)&&minutes*60===current));
+  }
+  const custom=(mode==='break'&&breakCustom)||!presets.some(m=>m*60===current),customButton=$('custom-focus-button');
+  customButton.disabled=active;customButton.setAttribute('aria-pressed',String(custom));
+  const customLabel=custom?`Custom · ${minutesText(current)}`:'Custom';
+  if(customButton.textContent!==customLabel)customButton.textContent=customLabel;
+  $('custom-focus-label').textContent=`${modeName(mode)} minutes`;
+  if(active&&!$('custom-focus-form').hidden)closeCustom();
   $('focus-tab').classList.toggle('selected',mode==='focus');$('break-tab').classList.toggle('selected',mode==='break');
 }
 $('timer-main').addEventListener('click',()=>{if(!state)return;const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
-for(const b of document.querySelectorAll('[data-focus-minutes]'))b.addEventListener('click',()=>command('settings',{focus_seconds:Number(b.dataset.focusMinutes)*60,break_seconds:state.break_seconds}));
+for(const b of document.querySelectorAll('[data-preset]'))b.addEventListener('click',()=>{if(state)setDuration(timerMode(),Number(b.dataset.minutes)*60);});
+$('custom-focus-button').addEventListener('click',()=>{const form=$('custom-focus-form'),open=form.hidden;form.hidden=!open;$('custom-focus-button').setAttribute('aria-expanded',String(open));if(open){if(state)$('custom-focus-minutes').value=Math.round(state[durationKey(timerMode())]/60);$('custom-focus-minutes').focus();}});
+$('custom-focus-form').addEventListener('submit',async e=>{e.preventDefault();if(!state)return;const mode=timerMode(),minutes=Math.round(Number($('custom-focus-minutes').value));if(!Number.isFinite(minutes)||minutes<1||minutes>120)return message('Choose 1 to 120 minutes.',true);if(await setDuration(mode,minutes*60,true)){closeCustom();message(mode==='focus'?`Focus set to ${minutes} min, break ${minutesText(state.break_seconds)}. Press Start focus.`:`Break set to ${minutes} min.`);}});
 $('timer-reset').addEventListener('click',()=>command('timer',{action:'reset'}));
-for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()=>{if(state&&['focus','break'].includes(state.state))return message('Reset the current session before switching.');selectedMode=mode;updateTimer();});
+for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()=>{if(state&&['focus','break'].includes(state.state))return message('Reset the current session before switching.');if(selectedMode!==mode)closeCustom();selectedMode=mode;updateTimer();});
 $('task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{title:$('task-title').value,project:$('task-project').value}))$('task-title').value='';});
 $('edit-task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{action:'edit',id:Number($('edit-task-id').value),title:$('edit-task-title').value,project:$('edit-task-project').value}))$('edit-task-dialog').close();});
 for(const id of ['edit-task-close','edit-task-cancel'])$(id).addEventListener('click',()=>$('edit-task-dialog').close());
-$('settings-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('settings',{focus_seconds:Number($('focus-minutes').value)*60,break_seconds:Number($('break-minutes').value)*60}))message('Timer settings saved.');});
+$('settings-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('settings',{focus_seconds:Number($('focus-minutes').value)*60,break_seconds:Number($('break-minutes').value)*60})){setBreakCustom(false);updateTimer();message('Timer settings saved.');}});
 for(const b of document.querySelectorAll('[data-robot]'))b.addEventListener('click',async()=>{const ok=await command('robot',{action:b.dataset.robot});if(ok&&b.dataset.robot==='reset')b.blur();});
 $('face-me').addEventListener('click',()=>command('autonomy',{action:'face'}));$('park-robot').addEventListener('click',()=>command('autonomy',{action:'park'}));
 $('autonomy-toggle').addEventListener('click',()=>command('autonomy',{action:'toggle'}));

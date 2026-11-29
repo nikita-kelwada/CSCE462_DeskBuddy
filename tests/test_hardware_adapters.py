@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -178,3 +179,20 @@ class UltrasonicTests(unittest.TestCase):
             c.validate(hardware=True)
         c.cliff_pins = {'front':26, 'rear':21}
         c.validate(hardware=True)
+
+
+class PersonModelTests(unittest.TestCase):
+    def test_nanodet_person_model_loads_and_ignores_a_blank_frame(self):
+        try:
+            import cv2  # noqa: F401
+            import numpy as np
+        except ImportError:
+            self.skipTest('OpenCV not installed')
+        from config import load_config
+        from hardware import PersonDetector
+        config = load_config(str(Path(__file__).resolve().parents[1] / 'config.deskbuddy.json'))
+        self.assertEqual(config.vision_backend, 'person')
+        detector = PersonDetector(config)
+        self.assertIsNotNone(detector.person)
+        self.assertIsNone(detector.detect(np.zeros((360, 640, 3), np.uint8)))
+        self.assertFalse(detector.face_seen)

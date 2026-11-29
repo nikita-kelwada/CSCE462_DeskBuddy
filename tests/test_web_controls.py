@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from config import Config
 from web_app import Dashboard
@@ -58,9 +58,25 @@ class WebControlTests(unittest.TestCase):
             d.command('/api/display',{'action':'open'})
             with self.assertLogs(level='ERROR'):d.display_step()
         state=d.snapshot()
-        self.assertFalse(state['display']['requested'])
+        self.assertTrue(state['display']['requested'])   # autonomous robot: keeps retrying
         self.assertIn('could not open',state['display']['error'])
         self.assertIsNone(state['error']);self.assertTrue(state['robot']['inhibited'])
+        d.display_step()                                  # within the retry delay: no new attempt
+        self.assertIsNone(d.app.display)
+
+    def test_render_failure_closes_and_reopens_screen_without_stopping(self):
+        d=self.dashboard
+        window=MagicMock();window.events.return_value=[]
+        window.render.side_effect=RuntimeError('Surfaces must not be locked during blit')
+        with patch('display.Display',return_value=window):
+            d.command('/api/display',{'action':'open'})
+            with self.assertLogs(level='ERROR'):d.display_step()
+            window.close.assert_called_once()
+            self.assertIsNone(d.app.display)
+            self.assertFalse(d.app.shutdown_event.is_set())
+            d.display_retry_at=0;window.render.side_effect=None
+            d.display_step()
+            self.assertIs(d.app.display,window)
 
     def test_reflection_preferences_persist_and_reject_invalid_input(self):
         d=self.dashboard

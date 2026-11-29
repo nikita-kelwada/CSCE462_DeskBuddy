@@ -10,7 +10,9 @@ from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
 import secrets
 import signal
+import socket
 import sqlite3
+import subprocess
 import threading
 import time
 from urllib.parse import urlsplit
@@ -33,6 +35,10 @@ class Dashboard:
         self.last_checkpoint = 0.0
         self.last_inhibited = True
         self.db = sqlite3.connect(str(database), check_same_thread=False)
+        # WAL + synchronous=NORMAL: commits no longer fsync the SD card, which stalled the
+        # control loop > 0.25 s at state changes and tripped the motor watchdog.
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY, title TEXT NOT NULL, project TEXT NOT NULL,
@@ -42,6 +48,7 @@ class Dashboard:
                 seconds REAL NOT NULL, task_title TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS runtime (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS phone_sessions (token TEXT PRIMARY KEY, until REAL NOT NULL);
         ''')
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
@@ -55,7 +62,7 @@ class Dashboard:
         except BaseException:
             self.db.close()
             raise
-        self.app.follow = False
+        self.app.follow = config.follow_enabled
         self.display_requested = display
         self.display_error = None
         self.active_task = None
@@ -67,6 +74,8 @@ class Dashboard:
                 self.app.attention.enabled = bool(value)
             elif key == 'water_enabled':
                 self.app.water_enabled = bool(value)
+            elif key == 'follow_enabled':
+                self.app.follow = bool(value)
         self.thread = threading.Thread(target=self._run, name='dashboard-control', daemon=True)
         self._restore_session()
 
@@ -122,6 +131,8 @@ class Dashboard:
         """SDL window/event handling stays on the main thread (including macOS)."""
         with self.lock:
             if self.display_requested and self.app.display is None:
+                if time.monotonic() < getattr(self, 'display_retry_at', 0):
+                    return
                 try:
                     from display import Display
                     self.app.display = Display(self.app.config)
@@ -134,9 +145,11 @@ class Dashboard:
                         pygame.font.quit()
                     except ImportError:
                         pass
-                    self.display_requested = False
-                    self.display_error = 'The LED window could not open. Check the connected display and desktop session.'
-                    self.app.notify('display',self.display_error)
+                    # Autonomous robot: keep retrying (e.g. the desktop isn't ready yet at boot).
+                    self.display_retry_at = time.monotonic() + 5
+                    if self.display_error is None:
+                        self.display_error = 'The LED window could not open; retrying. Check the screen and desktop session.'
+                        self.app.notify('display',self.display_error)
             elif not self.display_requested and self.app.display is not None:
                 self.app.display.close()
                 self.app.display = None
@@ -166,7 +179,18 @@ class Dashboard:
                 with self.lock:
                     self.app.notify('companion', str(exc))
         with self.lock:
-            self.app.display.render(self.app.companion, time.monotonic(), self.app.safety.reason)
+            now = time.monotonic()
+            try:
+                self.app.display.render(self.app.companion, now, self.app.safety.reason, hint=self.app.current_hint(now))
+            except Exception:
+                # Never let the screen take the robot down: close it and reopen shortly.
+                logging.exception('LED display failed; reopening')
+                try:
+                    self.app.display.close()
+                except Exception:
+                    pass
+                self.app.display = None
+                self.display_retry_at = now + 3
 
     def _run(self):
         try:
@@ -213,7 +237,7 @@ class Dashboard:
             today_count = sum(datetime.fromisoformat(stamp).astimezone().date() == today for stamp, _ in all_sessions)
             return {'token': self.token, 'mode': 'hardware' if a.hardware else 'simulation',
                     'camera_mode': 'live' if a.live_camera else 'simulation',
-                    'audio': {'available': a.audio.pygame is not None, 'volume': a.audio.volume},
+                    'audio': {'available': a.audio.available, 'volume': a.audio.volume},
                     'display': {'enabled': a.display is not None, 'requested':self.display_requested,
                                 'error':self.display_error, 'mirror':a.config.mirror,
                                 'rotate_180':a.config.rotate_180},
@@ -225,11 +249,16 @@ class Dashboard:
                     'focus_seconds': a.config.focus_seconds, 'break_seconds': a.config.break_seconds,
                     'active_task': self.active_task, 'tasks': tasks, 'sessions': sessions,
                     'attention': a.attention.snapshot(now), 'events': list(a.events),
+                    'alert': a.companion.alert_active(now),
+                    'follower': a.follower.snapshot(),
                     'autonomy': a.facing.snapshot(now),
                     'water_enabled': a.water_enabled,
                     'today': {'sessions': today_count, 'seconds': today_seconds,
                               'completed_tasks': sum(bool(t['done']) for t in tasks)},
                     'robot': {'follow': a.follow, 'inhibited': a.motors.inhibited,
+                              # wheels turned in the last 1.5 s: motor pulses are shorter than the
+                              # page's poll interval, so a raw motor reading would mostly miss them
+                              'moving': now - a.last_moving < 1.5,
                               'reason': a.safety.reason, 'left': a.motors.output.left,
                               'right': a.motors.output.right, 'distance': ranges.distance_m if isinstance(ranges.distance_m, (int, float)) and math.isfinite(ranges.distance_m) else None,
                               'range_valid': ranges.valid, 'person': person.detected,
@@ -289,7 +318,7 @@ class Dashboard:
                     self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                                     ('audio_volume', a.audio.volume))
                 elif action == 'test':
-                    if a.audio.pygame is None:
+                    if not a.audio.available:
                         raise ValueError('Robot audio unavailable. Start with --sound and check the Pi audio output.')
                     a.audio.play('tap')
                 else:
@@ -415,6 +444,15 @@ class Dashboard:
                              'edge': 'e', 'camera_fault': 'v', 'sensor_fault': 'i', 'person': 'p',
                              'target_left': 'j', 'target_center': 'k', 'target_right': 'l',
                              'near': '7', 'ideal': '8', 'far': '9'}
+                if action == 'acknowledge':
+                    if not a.acknowledge(now):
+                        raise ValueError('Nothing to acknowledge right now.')
+                    return self.snapshot()
+                if action in ('physical_tap2', 'physical_tap3'):
+                    if a.hardware:
+                        raise ValueError('Simulated tap input is unavailable in hardware mode.')
+                    a.sensors.set(taps=int(action[-1]))
+                    return self.snapshot()
                 if action == 'physical_tap':
                     if a.hardware:
                         raise ValueError('Simulated tap input is unavailable in hardware mode.')
@@ -453,6 +491,8 @@ class Dashboard:
                         self.revoke_drive()
                     if action == 'follow':
                         a.follow = not previous_follow
+                        a.follow_blocked = False
+                        self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('follow_enabled', int(a.follow)))
                     else:
                         a.handle(key, now)
                     if action == 'tap':
@@ -463,6 +503,18 @@ class Dashboard:
                 self._checkpoint(now)
                 self.db.commit()
             return self.snapshot()
+
+    def load_phone_sessions(self):
+        """Paired phones survive restarts/reboots (wall-clock expiry)."""
+        with self.lock:
+            self.db.execute('DELETE FROM phone_sessions WHERE until <= ?', (time.time(),))
+            self.db.commit()
+            return dict(self.db.execute('SELECT token, until FROM phone_sessions'))
+
+    def save_phone_session(self, token, until):
+        with self.lock:
+            self.db.execute('INSERT OR REPLACE INTO phone_sessions VALUES(?,?)', (token, until))
+            self.db.commit()
 
     def close(self):
         self.stop.set()
@@ -480,15 +532,53 @@ class Dashboard:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
+    SESSION_SECONDS = 30 * 24 * 60 * 60  # a paired phone stays paired for 30 days
+
     def __init__(self, address, handler):
         super().__init__(address, handler)
-        self.allowed_hosts = {f'localhost:{self.server_port}', f'127.0.0.1:{self.server_port}',
-                              f'{address[0]}:{self.server_port}'}
-        self.lan_enabled = not ipaddress.ip_address(address[0]).is_loopback
+        # 0.0.0.0 = every network the Pi joins (home Wi-Fi, phone hotspot...): the Host header
+        # must then be one of the Pi's own private addresses or its .local name.
+        self.any_interface = address[0] == '0.0.0.0'
+        self.allowed_hosts = {f'localhost:{self.server_port}', f'127.0.0.1:{self.server_port}'}
+        if not self.any_interface:
+            self.allowed_hosts.add(f'{address[0]}:{self.server_port}')
+        self.lan_enabled = self.any_interface or not ipaddress.ip_address(address[0]).is_loopback
+        self.lan_cache = (0.0, set())
         self.pair_code = f'{secrets.randbelow(1000000):06d}'
         self.pair_lock = threading.Lock()
         self.pair_attempts = {}
         self.phone_sessions = {}
+
+    def addresses(self):
+        """The Pi's current private IPv4 addresses (they change between networks)."""
+        try:
+            out = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=2).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            out = []
+        result = []
+        for item in out:
+            try:
+                ip = ipaddress.IPv4Address(item)
+            except ValueError:
+                continue
+            if ip.is_private and not ip.is_loopback:
+                result.append(str(ip))
+        return result
+
+    def lan_hosts(self):
+        stamp, hosts = self.lan_cache
+        if time.monotonic() - stamp > 5:
+            name = socket.gethostname()
+            hosts = {f'{ip}:{self.server_port}' for ip in self.addresses()}
+            hosts |= {f'{name}.local:{self.server_port}', f'{name}:{self.server_port}'}
+            self.lan_cache = (time.monotonic(), hosts)
+        return hosts
+
+    def connect_text(self):
+        ips = self.addresses() if self.any_interface else [next(iter(h for h in self.allowed_hosts
+                                                                     if not h.startswith(('localhost', '127.'))), '').split(':')[0]]
+        where = ips[0] if ips and ips[0] else f'{socket.gethostname()}.local'
+        return f'Phone: {where}:{self.server_port}   code {self.pair_code}'
 
     def pair(self, address, code):
         with self.pair_lock:
@@ -502,11 +592,15 @@ class Server(ThreadingHTTPServer):
             self.pair_attempts[address] = attempts
             if not isinstance(code, str) or not secrets.compare_digest(code.encode(), self.pair_code.encode()):
                 return 403, None
-            self.phone_sessions = {key: until for key, until in self.phone_sessions.items() if until > now}
+            wall = time.time()
+            self.phone_sessions = {key: until for key, until in self.phone_sessions.items() if until > wall}
             if len(self.phone_sessions) >= 16:
                 return 429, None
             session = secrets.token_urlsafe(32)
-            self.phone_sessions[session] = now + 12 * 60 * 60
+            self.phone_sessions[session] = wall + self.SESSION_SECONDS
+            dashboard = getattr(self, 'dashboard', None)
+            if dashboard is not None and hasattr(dashboard, 'save_phone_session'):
+                dashboard.save_phone_session(session, self.phone_sessions[session])
             return 200, session
 
 
@@ -530,7 +624,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def trusted_host(self):
-        return self.headers.get('Host') in self.server.allowed_hosts
+        host = self.headers.get('Host')
+        return host in self.server.allowed_hosts or (self.server.any_interface and host in self.server.lan_hosts())
 
     def authorized(self):
         local_hosts = (f'localhost:{self.server.server_port}', f'127.0.0.1:{self.server.server_port}')
@@ -542,14 +637,14 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError, CookieError):
             return False
         with self.server.pair_lock:
-            return self.server.phone_sessions.get(session, 0) > time.monotonic()
+            return self.server.phone_sessions.get(session, 0) > time.time()
 
     def do_GET(self):
         if not self.trusted_host():
             return self.send(403, {'error': 'Use the robot address printed by the server.'})
         path = urlsplit(self.path).path
         if path.startswith('/api/') and not self.authorized():
-            return self.send(401, {'error': 'Pair this phone using the code printed in the robot terminal.'})
+            return self.send(401, {'error': 'Pair this phone using the code shown on the robot screen.'})
         if path == '/api/state':
             return self.send(200, self.server.dashboard.snapshot())
         if path == '/api/camera.jpg':
@@ -593,8 +688,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(400, {'error': 'Phone access is not enabled on this server.'})
                 status, session = self.server.pair(self.client_address[0], data.get('code'))
                 if status != 200:
-                    return self.send(status, {'error': 'Too many attempts. Wait a minute.' if status == 429 else 'That code does not match. Check the robot terminal.'})
-                return self.send(200, {'paired': True}, cookie=f'companion_phone={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200')
+                    return self.send(status, {'error': 'Too many attempts. Wait a minute.' if status == 429 else 'That code does not match. Tap the robot 4 times to show the code on its screen.'})
+                return self.send(200, {'paired': True}, cookie=f'companion_phone={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age={Server.SESSION_SECONDS}')
             result = self.server.dashboard.command(path, data)
             self.send(200, result)
         except (ValueError, TypeError, sqlite3.InterfaceError, sqlite3.ProgrammingError) as exc:
@@ -608,30 +703,39 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8000)
-    parser.add_argument('--host', default='127.0.0.1', help='Bind to a specific private Wi-Fi IPv4 address to enable phone pairing')
+    parser.add_argument('--host', default='127.0.0.1', help="'lan' = phones on whatever network the Pi joins; or a specific private Wi-Fi IPv4 address")
     parser.add_argument('--config')
     parser.add_argument('--hardware', action='store_true')
     parser.add_argument('--sound', action='store_true', help='Play robot notification tones via Pygame')
     parser.add_argument('--display', action='store_true', help='Run the HDMI/Pygame companion with this same controller')
     parser.add_argument('--fullscreen', action='store_true')
+    parser.add_argument('--windowed', action='store_true', help='LED screen in a window instead of fullscreen')
     parser.add_argument('--live-camera', action='store_true', help='Use real vision with simulated motors/sensors')
     parser.add_argument('--autonomy', action='store_true', help='Enable bounded facing; no autonomous translation')
     parser.add_argument('--demo', action='store_true', help='Simulation with 20-second focus and 5-second breaks; temporary data')
     parser.add_argument('--duration', type=float, help='Optional bounded run in seconds')
     parser.add_argument('--database')
     args = parser.parse_args()
+    any_interface = args.host == 'lan'
     try:
-        address = ipaddress.IPv4Address(args.host)
-        if address.is_unspecified or address.is_multicast or address.is_reserved or not address.is_private:
+        address = ipaddress.IPv4Address('0.0.0.0' if any_interface else args.host)
+        if not any_interface and (address.is_unspecified or address.is_multicast or address.is_reserved or not address.is_private):
             raise ValueError()
     except ValueError:
-        parser.error('--host must be localhost (127.0.0.1) or a specific private Wi-Fi IPv4 address')
+        parser.error("--host must be 'lan', localhost (127.0.0.1) or a specific private Wi-Fi IPv4 address")
     if args.demo and (args.hardware or args.live_camera):
         parser.error('--demo requires entirely simulated hardware and camera')
     if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
         parser.error('--duration must be positive and finite')
     database = args.database or (':memory:' if args.demo else str(ROOT / 'data' / 'productivity.sqlite3'))
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    if args.hardware:
+        # every follower decision (one line per camera frame) -> data/follow.log, for tuning on the robot
+        (ROOT / 'data').mkdir(exist_ok=True)
+        follow_log = logging.FileHandler(ROOT / 'data' / 'follow.log')
+        follow_log.setFormatter(logging.Formatter('%(asctime)s.%(msecs)03d %(message)s', '%H:%M:%S'))
+        logging.getLogger('follow').addHandler(follow_log)        # missions start/stop
+        logging.getLogger('follow.trace').addHandler(follow_log)  # every decision (file only)
     Path(database).parent.mkdir(parents=True, exist_ok=True)
     dashboard = None
     server = None
@@ -639,15 +743,20 @@ def main():
     deadline_timer = None
     try:
         config = load_config(args.config)
-        config.fullscreen = config.fullscreen or args.fullscreen
+        config.fullscreen = (config.fullscreen or args.fullscreen) and not args.windowed
         config.autonomy_enabled = config.autonomy_enabled or args.autonomy or args.demo
         if args.demo:
             config.focus_seconds, config.break_seconds = 20, 5
             config.attention_grace_seconds, config.attention_nudge_seconds = 3, 8
             config.auto_turn_cooldown = 3
         dashboard = Dashboard(config, database, args.hardware, args.sound, args.display, args.live_camera)
-        server = Server((args.host, args.port), Handler)
+        server = Server((str(address), args.port), Handler)
         server.dashboard = dashboard
+        server.phone_sessions.update(dashboard.load_phone_sessions())
+        if server.lan_enabled:
+            # No terminal on an autonomous robot: show address + code on its screen.
+            dashboard.app.connect_info = server.connect_text
+            dashboard.app.hint_until = time.monotonic() + 180
         def shutdown(*_):
             dashboard.app.shutdown_event.set()
             dashboard.app.safety.trip('Server shutting down')
@@ -658,10 +767,12 @@ def main():
             deadline_timer = threading.Timer(args.duration, shutdown)
             deadline_timer.daemon = True
             deadline_timer.start()
-        host = 'localhost' if address.is_loopback else args.host
-        print(f'Desk Companion: http://{host}:{server.server_port} ({"hardware" if args.hardware else "simulation"})', flush=True)
+        hosts = (server.addresses() + [f'{socket.gethostname()}.local']) if any_interface else \
+            ['localhost' if address.is_loopback else args.host]
+        for host in hosts:
+            print(f'Desk Companion: http://{host}:{server.server_port} ({"hardware" if args.hardware else "simulation"})', flush=True)
         if server.lan_enabled:
-            print(f'Phone pairing code: {server.pair_code} (same trusted Wi-Fi; expires when server stops)', flush=True)
+            print(f'Phone pairing code: {server.pair_code} (also shown on the robot screen; phones stay paired 30 days)', flush=True)
         server_thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval':0.2}, daemon=True)
         server_thread.start()
         while not dashboard.app.shutdown_event.is_set() and not dashboard.stop.is_set():

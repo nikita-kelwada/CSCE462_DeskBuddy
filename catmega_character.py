@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from catmega_assets import load_catmega_assets
+from cat_effects import CatEffects
 from pet_animation import PetAnimationBehavior
 from display_overlays import DisplayNotifications, OverlayRenderer
 
@@ -18,6 +19,7 @@ class CatMegaCharacter:
         self.previous_state = None
         self.notifications = DisplayNotifications()
         self.overlay_renderer = OverlayRenderer()
+        self.effects = CatEffects()
         self.task_xp, self.habit_xp = config.task_xp, config.habit_xp
 
     def earned_xp(self, amount, *, now=None):
@@ -38,7 +40,7 @@ class CatMegaCharacter:
             amount = (self.task_xp if kind == 'task' else self.habit_xp) if xp is None else xp
             self.earned_xp(amount,now=now)
         else:
-            self.behavior.set_sleeping(None)
+            self.behavior.set_sleeping(False)  # never doze off mid-celebration (night hours)
             self.behavior.completion(kind)
             if xp is not None:
                 self.earned_xp(xp,now=now)
@@ -52,12 +54,11 @@ class CatMegaCharacter:
         self.behavior.set_focus(state == 'focus')
         if companion.person_present:
             self.behavior.activity()
-        # Honour explicit app sleep/wake while keeping ordinary focus/idle natural.
+        # The companion state machine owns sleep (presence/inactivity); never let the clock
+        # (night hours) put the cat to sleep during a late-night focus session or greeting.
         if state != self.previous_state:
-            if state == 'sleeping':
-                self.behavior.set_sleeping(True)
-            elif self.previous_state == 'sleeping':
-                self.behavior.set_sleeping(None)
+            self.behavior.set_sleeping(state == 'sleeping')
+            if state != 'sleeping':
                 self.behavior.activity()
         self.previous_state = state
         if self.previous_sessions is not None and companion.sessions > self.previous_sessions:
@@ -65,6 +66,9 @@ class CatMegaCharacter:
         self.previous_sessions = companion.sessions
         self.behavior.update(dt)
         scale = max(1,min(surface.get_width()//64,(surface.get_height()-72)//64))
-        cat_rect = self.behavior.draw(surface, scale=scale)
+        center = surface.get_rect().center
+        center = (center[0], center[1] + self.effects.offset(companion, now))
+        cat_rect = self.behavior.draw(surface, scale=scale, center=center)
+        self.effects.draw(pygame, surface, companion, now, cat_rect)
         self.overlay_renderer.draw(surface,self.notifications,now=now,cat_rect=cat_rect,
                                    focus_active=state == 'focus',remaining=companion.timer.remaining(now))

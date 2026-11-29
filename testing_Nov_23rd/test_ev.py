@@ -59,7 +59,7 @@ IN3, IN4 = 13, 19                  # right motor
 EN = 25                            # ENA + ENB joined, PWM speed
 SPEED = 1.0                        # 0-1
 LEFT_TRIM = 1.0                    # 0-1 power scale per side. The left wheel is weak -> robot drifts left,
-RIGHT_TRIM = 0.74                  #   so the right side is turned down to match. Tune with 'straight' mode.
+RIGHT_TRIM = 0.78                  #   so the right side is turned down to match. Tune with 'straight' mode.
 LEFT_INVERT = False                # set True if the left wheel spins the wrong way
 RIGHT_INVERT = False
 
@@ -90,14 +90,20 @@ CAM_MIRROR = False                 # flips the image left/right (only affects st
 TURN_INVERT = False                # only used if the automatic steering check can't decide
 FOLLOW_TARGET_CM = 25              # stop when the HC-SR04 reads closer than this
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
+PERSON_CLOSE_FRAC = 0.8            # ...or when a whole-body PERSON box fills this much of the frame width
 CENTER_DEADBAND = 0.35             # detect mode only: LEFT / CENTER / RIGHT labels
 FOLLOW_SPEED = 1.0                 # motor power during follow moves (0-1)
-KICK_TIME = 0.12                   # s of full power at the start of each move to break static friction
-TURN_PULSE = 0.18                  # s per steering nudge when the person is at the image edge
-TURN_PULSE_MIN = 0.09              # s per nudge when they're just off-center (scaled in between)
-SEARCH_PULSE = 0.12                # s per search step (small, so nobody is skipped)
+KICK_TIME = 0.2                    # s of full power at the start of each move to break static friction
+                                   #   (0.12 was too short on the weak 5 V motor supply)
+TURN_PULSE = 0.45                  # s per steering nudge when the person is at the image edge
+TURN_PULSE_MIN = 0.30              # s per nudge when they're just off-center (scaled in between); under ~0.3 s
+                                   #   only clicks the motors on the 5 V supply
+STALE_DRIVE = 0.6                  # s driving without a NEW detection (tracker only holding the box) -> stop and look
+SEARCH_PULSE = 0.35                # s per search step (shorter only clicks the motors on the 5 V supply)
 SEARCH_SETTLE = 0.6                # s to wait after a search step (autofocus/exposure catch up) before looking
 SEARCH_LOOKS = 6                   # frames checked after each search step before turning again
+PEEK_PULSE = 0.40                  # s per start-up peek turn: nobody ahead -> look left, then right, then search
+PEEK_LOOKS = SEARCH_LOOKS          # frames checked at each side of the peek
 MAYBE_LOOKS = 8                    # a single possible sighting -> stay still this many more frames to confirm
 SONAR_PERSON_CM = 150              # distance sensor sees something within this straight ahead = maybe a person
 SONAR_AHEAD_X = 0.4                # camera sighting this close to center = in front of the distance sensor
@@ -121,7 +127,10 @@ SHOW_CAT_IN_FOLLOW = True          # follow mode shows the cat on the screen (se
 SPRITE_DIRS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "CatMegaFree"),
                os.path.expanduser("~/462/CSCE462_Project/CatMegaFree")]   # the project's pixel cat
 FORWARD_PULSE = 0.35               # (park/steer checks only now - following drives continuously)
-STEER_GAIN = 1.5                   # how hard it steers toward the person while driving (higher = sharper)
+STEER_GAIN = 2.0                   # how hard it steers toward the person while driving (higher = sharper)
+STEER_MAX = 0.8                    # inside wheel never fully stops (one wheel alone can't pivot it)
+TURN_SLOWDOWN = 0.5                # forward speed drops by up to this fraction while curving, so the turn wins
+LOST_TURN_X = 0.3                  # lost them while driving, last seen this far off-centre: turn that way at once
 MIN_DUTY = 0.30                    # wheel power below this stalls the motor, so it's treated as stopped
 EDGE_BACKOFF = 0.60                # s to reverse after a front edge (longer = backs up further)
 LOST_TIMEOUT = 1.5                 # s without a detection before searching
@@ -131,6 +140,10 @@ CONFIRM_FRAMES = 2                 # detections needed before "person" is believ
 HOLD_FRAMES = 6                    # missed frames allowed before "nobody" (kills flicker)
 YUNET_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_detection_yunet_2023mar.onnx")
 YUNET_SCORE = 0.6                  # YuNet confidence needed (lower = finds more, more false hits)
+# Whole-body person detector (NanoDet-Plus, OpenCV Zoo, Apache-2.0): finds you whether or not your face
+# is visible. Main detector when the file is next to this script; YuNet is then only a close-up fallback.
+PERSON_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "person_detection_nanodet_2022nov.onnx")
+PERSON_SCORE = 0.4                 # NanoDet confidence needed for a person box
 CAM_EXPOSURE_EV = 0.7              # brighten the camera (-8..8, 0 = normal); helps underexposed faces
 CONTRAST_RETRY = True              # no face found -> retry on a contrast-boosted copy (CLAHE) - only while searching
 CV_THREADS = 2                     # CPU cores OpenCV may use; leave the rest for smooth motor PWM
@@ -200,9 +213,12 @@ class Drive:
 
     def move(self, left, right, speed=SPEED):
         """left/right: 1 forward, -1 backward, 0 coast."""
+        # Trims are only for driving straight. Turning in place (wheels opposite) takes the most
+        # torque, so both wheels get full power: trimmed pivots just hummed on the 5 V supply.
+        pivot = left * right < 0
         with self.lock:
-            self._set(self.left, left, LEFT_INVERT, LEFT_TRIM)
-            self._set(self.right, right, RIGHT_INVERT, RIGHT_TRIM)
+            self._set(self.left, left, LEFT_INVERT, 1.0 if pivot else LEFT_TRIM)
+            self._set(self.right, right, RIGHT_INVERT, 1.0 if pivot else RIGHT_TRIM)
             self.en.value = speed if (left or right) else 0
 
     def wheels(self, left, right, speed=SPEED):
@@ -212,9 +228,10 @@ class Drive:
             p = abs(w) * trim * speed
             return 0.0 if p < MIN_DUTY else min(1.0, p)
 
+        pivot = left * right < 0                    # turning in place: no trim (see move())
         with self.lock:
-            for pins, w, inv, trim in ((self.left, left, LEFT_INVERT, LEFT_TRIM),
-                                       (self.right, right, RIGHT_INVERT, RIGHT_TRIM)):
+            for pins, w, inv, trim in ((self.left, left, LEFT_INVERT, 1.0 if pivot else LEFT_TRIM),
+                                       (self.right, right, RIGHT_INVERT, 1.0 if pivot else RIGHT_TRIM)):
                 p = power(w, trim)
                 fwd = (w > 0) != inv
                 pins[0].value = p if fwd else 0
@@ -666,9 +683,60 @@ class Camera:
             self.cap.release()
 
 
+class NanoDetPerson:
+    """NanoDet-Plus-m 416x416 through cv2.dnn, COCO class 0 = person only (same code as the project's
+    hardware.py). detect(frame) -> [(x, y, w, h, score)] biggest first. ~0.35 s/frame on a warm Pi 4."""
+    STRIDES, SIZE, REG_MAX = (8, 16, 32, 64), 416, 7
+
+    def __init__(self, path, threshold=PERSON_SCORE):
+        import cv2
+        import numpy as np
+        self.cv2, self.np = cv2, np
+        self.net = cv2.dnn.readNet(path)
+        self.threshold = threshold
+        self.mean = np.array([103.53, 116.28, 123.675], np.float32)
+        self.std = np.array([57.375, 57.12, 58.395], np.float32)
+        self.project = np.arange(self.REG_MAX + 1, dtype=np.float32)
+        self.anchors = []
+        for s in self.STRIDES:
+            n = self.SIZE // s
+            xv, yv = np.meshgrid(np.arange(n) * s, np.arange(n) * s)
+            self.anchors.append(np.column_stack((xv.ravel() + 0.5 * (s - 1), yv.ravel() + 0.5 * (s - 1))))
+
+    def detect(self, frame):
+        cv2, np = self.cv2, self.np
+        h, w = frame.shape[:2]
+        scale = self.SIZE / max(h, w)                # letterbox: keep the aspect ratio, pad bottom/right
+        nh, nw = int(round(h * scale)), int(round(w * scale))
+        canvas = np.zeros((self.SIZE, self.SIZE, 3), np.float32)
+        canvas[:nh, :nw] = cv2.resize(frame, (nw, nh))
+        self.net.setInput(cv2.dnn.blobFromImage((canvas - self.mean) / self.std))
+        outs = self.net.forward(self.net.getUnconnectedOutLayersNames())
+        boxes, scores = [], []
+        for stride, cls, reg, anchors in zip(self.STRIDES, outs[::2], outs[1::2], self.anchors):
+            person = cls.reshape(-1, cls.shape[-1])[:, 0]
+            keep = person > self.threshold
+            if not keep.any():
+                continue
+            reg = reg.reshape(-1, 4, self.REG_MAX + 1)[keep]
+            e = np.exp(reg - reg.max(axis=2, keepdims=True))
+            d = (e / e.sum(axis=2, keepdims=True)) @ self.project * stride
+            a = anchors[keep]
+            x1, y1 = a[:, 0] - d[:, 0], a[:, 1] - d[:, 1]
+            boxes += np.column_stack((x1, y1, a[:, 0] + d[:, 2] - x1, a[:, 1] + d[:, 3] - y1)).tolist()
+            scores += person[keep].tolist()
+        if not boxes:
+            return []
+        found = []
+        for i in np.array(cv2.dnn.NMSBoxes(boxes, scores, self.threshold, 0.6)).ravel():
+            x, y, bw, bh = (max(0.0, v / scale) for v in boxes[i])
+            found.append((int(x), int(y), int(min(bw, w - x)), int(min(bh, h - y)), float(scores[i])))
+        return sorted(found, key=lambda b: b[2] * b[3], reverse=True)
+
+
 class PersonDetector:
-    """OpenCV Haar cascades: faces first (person sitting at the desk), upper body as a fallback.
-    Built into OpenCV - no model downloads."""
+    """NanoDet whole-body person first (works with your face out of view), YuNet face at half size as a
+    close-up fallback. Without the NanoDet file: YuNet face + Haar side-face / upper-body as before."""
 
     def __init__(self):
         import cv2
@@ -676,6 +744,14 @@ class PersonDetector:
         cv2.setNumThreads(CV_THREADS)          # don't starve the motor PWM / sensor threads
         self.retry = True                      # contrast-boost retry on/off (follow turns it off while driving)
         self.yunet = None
+        self.person = None
+        if os.path.exists(PERSON_MODEL):
+            try:
+                self.person = NanoDetPerson(PERSON_MODEL)
+            except Exception as e:
+                print(f"[detector] person model failed to load ({e}); using faces")
+        else:
+            print("[detector] person model not found - using face detection (loses you when you look away)")
         ver = tuple(int(x) for x in cv2.__version__.split(".")[:2])
         if os.path.exists(YUNET_MODEL) and hasattr(cv2, "FaceDetectorYN") and ver >= (4, 8):
             try:
@@ -687,6 +763,10 @@ class PersonDetector:
         else:
             print(f"[detector] OpenCV {cv2.__version__} too old for YuNet (needs 4.8+); using Haar")
         self.clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+        if self.person is not None:
+            self.face = self.profile = self.upper = None
+            print(f"[detector] using NanoDet person detector{' + YuNet close-up fallback' if self.yunet else ''}")
+            return
         self.face = self._load("haarcascade_frontalface_default.xml")
         self.profile = self._load("haarcascade_profileface.xml")      # side-on faces
         self.upper = self._load("haarcascade_upperbody.xml")
@@ -709,8 +789,21 @@ class PersonDetector:
         return None
 
     def detect(self, frame):
-        """Returns (x, y, w, h, kind) of the biggest person found, or None."""
+        """Returns (x, y, w, h, kind) of the biggest person found, or None. kind: person/face/side/body."""
         cv2 = self.cv2
+        if self.person is not None:
+            people = self.person.detect(frame)
+            if people:
+                return (*people[0][:4], "person")
+            if self.yunet is None:
+                return None
+            h, w = frame.shape[:2]                 # close-up fallback (body cut off): YuNet at half size, ~40 ms
+            self.yunet.setInputSize((w // 2, h // 2))
+            _, faces = self.yunet.detect(cv2.resize(frame, (w // 2, h // 2)))
+            if faces is not None and len(faces):
+                x, y, fw, fh = (2 * v for v in max(faces, key=lambda f: f[2] * f[3])[:4])
+                return int(x), int(y), int(fw), int(fh), "face"
+            return None
         if self.yunet is not None:
             h, w = frame.shape[:2]
             self.yunet.setInputSize((w, h))
@@ -985,6 +1078,9 @@ def run_follow():
         d.brake()
 
     last_seen = 0.0
+    last_off = 0.0         # where the person was last seen in the image (-1 left .. +1 right)
+    lost_turned = False    # already turned toward where they vanished
+    last_fresh = 0.0       # last frame with a real detection (not the tracker holding the old box)
     last_found_sound = -1e9
     stay = None            # "edge" = hit an edge: no more driving forward, just find + face them
     approached = False     # has it driven toward someone yet?
@@ -1018,6 +1114,10 @@ def run_follow():
         sonar_bonus[0] = False
         pulse(l, r, SEARCH_PULSE)
         time.sleep(SEARCH_SETTLE)
+
+    # start-up peek, after the first look straight ahead: (wheels, frames to look) =
+    # one side, back to centre, other side, back to centre. Cleared the moment someone is seen.
+    peek = [((-1, 1), PEEK_LOOKS), ((1, -1), 0), ((1, -1), PEEK_LOOKS), ((-1, 1), 0)]
 
     try:
         while time.time() < t_end:
@@ -1073,6 +1173,7 @@ def run_follow():
                 sonar_bonus[0] = True                          #  so a wall in front can't stall the search)
 
             if hit:
+                peek.clear()                              # someone's there: skip the rest of the peek
                 if now - last_seen > LOST_TIMEOUT and stay is None and now - last_found_sound > FOUND_SOUND_GAP:
                     print(f"\n[found {hit[4]}]")
                     sfx("trill")
@@ -1081,6 +1182,9 @@ def run_follow():
                 last_seen = now
                 looks_left = SEARCH_LOOKS
                 off = det.offset(hit)
+                last_off, lost_turned = off, False
+                if raw:
+                    last_fresh = now
                 # remember which side they were on: if lost, search that way first
                 l0, r0 = toward_left if off < 0 else (-toward_left[0], -toward_left[1])
                 search_dir[0] = 1 if (l0, r0) == (1, -1) else -1
@@ -1089,7 +1193,10 @@ def run_follow():
 
                 if stay:
                     # STAY: never drive forward again; just keep facing them
-                    if abs(off) > FACE_DEADBAND:
+                    if abs(off) > FACE_DEADBAND and not raw:
+                        status = "CHECK"                  # only a held box: never turn on it, look again
+                        d.brake()
+                    elif abs(off) > FACE_DEADBAND:
                         status = "FACE"
                         face_turn(off)
                         moved = True
@@ -1102,7 +1209,8 @@ def run_follow():
                     driving = False
                 else:
                     by_sonar = cm < FOLLOW_TARGET_CM
-                    by_face = hit[4] in ("face", "side") and size > FACE_CLOSE_FRAC   # body boxes are always big
+                    by_face = ((hit[4] in ("face", "side") and size > FACE_CLOSE_FRAC)    # Haar body boxes are always big
+                               or (hit[4] == "person" and size > PERSON_CLOSE_FRAC))
                     if by_sonar or by_face:
                         d.brake()
                         driving = False
@@ -1113,10 +1221,15 @@ def run_follow():
                         status = "AT EDGE"
                         d.brake()
                         driving = False
+                    elif not raw and now - last_fresh > STALE_DRIVE:
+                        status = "CHECK"                  # driving on an old box: stop for a sharp frame
+                        d.brake()
+                        driving = False
                     else:
                         # drive forward and curve toward them: inside wheel slows (stops for sharp turns), never reverses
-                        steer = max(-1.0, min(1.0, off * STEER_GAIN)) * turn_sign
-                        lw, rw = min(1.0, 1 + steer), min(1.0, 1 - steer)
+                        steer = max(-STEER_MAX, min(STEER_MAX, off * STEER_GAIN)) * turn_sign
+                        forward = 1 - TURN_SLOWDOWN * abs(steer)   # slow down while turning so the turn wins
+                        lw, rw = min(1.0, forward * (1 + steer)), min(1.0, forward * (1 - steer))
                         if not driving:                   # kick to get rolling from a stop
                             d.wheels(lw, rw, speed=1.0)
                             time.sleep(KICK_TIME)
@@ -1126,9 +1239,17 @@ def run_follow():
                         status = "DRIVE <" if off < -0.15 else "DRIVE >" if off > 0.15 else "DRIVE ^"
             else:
                 d.brake()
-                driving = False
+                was_driving, driving = driving, False
                 info = "nobody"
-                if stay is None and approached and now - last_seen > LOST_TIMEOUT:
+                if (stay is None and approached and not lost_turned and abs(last_off) > LOST_TURN_X
+                        and (was_driving or now - last_seen <= LOST_TIMEOUT)):
+                    # they slid out of the side of the frame while driving: turn that way now, don't wait
+                    lost_turned = True
+                    status = "TURN"
+                    face_turn(last_off)
+                    time.sleep(SEARCH_SETTLE)
+                    moved = True
+                elif stay is None and approached and now - last_seen > LOST_TIMEOUT:
                     if cm < LOST_NEAR_CM:
                         # camera lost them but the distance sensor says something is right in front: that's them
                         reached = f"lost them on camera, but the distance sensor sees something {cm:.0f} cm ahead - you're right there"
@@ -1146,8 +1267,15 @@ def run_follow():
                     status = "LOST?"
                 elif SEARCH and looks_left > 0:
                     # LOOK? = camera glimpse, LOOK~ = distance sensor sees something ahead
-                    status = "LOOK?" if raw else "LOOK~" if sonar_sees else "LOOK"
+                    status = "LOOK?" if raw else "LOOK~" if sonar_sees else "PEEK" if peek else "LOOK"
                     looks_left -= 1                       # stay still and check a few frames first
+                elif SEARCH and peek:
+                    status = "PEEK"
+                    (l, r), looks_left = peek.pop(0)      # quick look to each side before the full search
+                    sonar_bonus[0] = False
+                    pulse(l, r, PEEK_PULSE)
+                    time.sleep(SEARCH_SETTLE if looks_left else 0.25)
+                    moved = True
                 elif SEARCH:
                     status = "SEARCH"
                     search_step()                         # turns in place - never drives blind
@@ -1158,9 +1286,9 @@ def run_follow():
             print(f"{status:9s} {info:24s} dist={cm:6.1f} cm   ", end="\r", flush=True)
             if status.startswith("DRIVE"):
                 show("driving")
-            elif status in ("LOOK", "LOOK?", "LOOK~", "SEARCH", "LOST?", "WAIT"):
+            elif status in ("LOOK", "LOOK?", "LOOK~", "PEEK", "SEARCH", "LOST?", "WAIT"):
                 show("searching")
-            elif status in ("FACE", "STAY", "AT EDGE"):
+            elif status in ("FACE", "TURN", "CHECK", "STAY", "AT EDGE"):
                 show("edge")
 
         if reached:

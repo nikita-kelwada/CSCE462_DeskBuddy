@@ -13,7 +13,8 @@ from autonomy import FacingController
 from behaviors import Companion, State
 from camera import MockCamera, PersonTracker
 from config import load_config
-from motors import GPIOZeroDriver, MockMotorDriver, MotorController, Motion, STOP, decide_motion
+from follow import Follower
+from motors import GPIOZeroDriver, MockMotorDriver, MotorController, Motion, STOP
 from safety import SafetyMonitor
 from sensors import HardwareSensors, MockSensors, RangeWorker
 
@@ -29,7 +30,7 @@ class Application:
         self.motors = self.sensors = self.ranges = self.camera = self.safety = self.display = self.audio = None
         self.manual = STOP
         self.manual_until = 0.0
-        self.follow = False
+        self.follow = config.follow_enabled
         self.last_status = -math.inf
         self.attention = AttentionCoach(config)
         self.facing = FacingController(config)
@@ -39,20 +40,48 @@ class Application:
         self.water_enabled = False
         self.water_elapsed = 0.0
         self.water_previous = time.monotonic()
+        self.follower = Follower(config)
+        self.connect_info = None      # callable -> 'Phone: <address>  code <pairing code>' (web app sets it)
+        self.hint_until = 0.0
+        self.follow_blocked = False   # set after a search gives up; cleared when someone is seen
+        self.previous_distance = None
+        self.last_moving = -math.inf
         try:
-            self.motors = MotorController(GPIOZeroDriver(config) if hardware else MockMotorDriver(), config)
+            if not hardware:
+                driver = MockMotorDriver()
+            elif config.motor_backend == 'l298n_pwm_inputs':
+                from hardware import TrimmedL298NDriver
+                driver = TrimmedL298NDriver(config)
+            else:
+                driver = GPIOZeroDriver(config)
+            self.motors = MotorController(driver, config)
             self.sensors = HardwareSensors(config) if hardware else MockSensors(config)
             self.ranges = RangeWorker(self.sensors, config)
-            self.camera = PersonTracker(config) if self.live_camera else MockCamera(config)
+            if not self.live_camera:
+                self.camera = MockCamera(config)
+            elif config.vision_backend in ('yunet', 'person'):
+                from hardware import YuNetTracker
+                self.camera = YuNetTracker(config)
+            else:
+                self.camera = PersonTracker(config)
             self.safety = SafetyMonitor(self.motors, self.sensors, self.ranges, self.camera, config)
             self.companion = Companion(config, time.monotonic())
             if not headless:
                 from display import Display
                 self.display = Display(config)
-            self.audio = Audio(not mute and (not headless or sound_in_headless), volume=config.audio_volume)
+            self.audio = Audio(not mute and (not headless or sound_in_headless), volume=config.audio_volume,
+                               backend=config.audio_backend, device=config.audio_device)
+            # Brake the instant a cliff sensor fires, not at the next safety poll.
+            self.sensors.on_edge = self.safety.check
+            if hasattr(self.sensors, 'set_tap_mute'):
+                self.sensors.set_tap_mute(self._tap_muted)
         except BaseException:
             self.close()
             raise
+
+    def _tap_muted(self):
+        """The speaker and the wheels shake the frame; those must not count as taps."""
+        return (self.audio is not None and self.audio.playing()) or time.monotonic() - self.last_moving < 0.6
 
     def start(self):
         self.ranges.start()
@@ -66,6 +95,7 @@ class Application:
     def drive(self, direction, now, speed=None):
         """Short renewable manual lease, shared by hardware and mock control."""
         self.facing.cancel('Manual control; parked after release')
+        self.follower.stop('Manual control')
         if direction == 'stop':
             self.follow = False
             self.manual, self.manual_until = STOP, 0
@@ -96,6 +126,13 @@ class Application:
             raise ValueError('Movement requires fresh range readings')
         if direction != 'down' and reading.distance_m < self.config.near_m:
             raise ValueError('Obstacle too close for forward movement or turns')
+        if self.motors.blocked(motions[direction]):
+            front = self.motors.front_edge and direction != 'down'
+            names = [n.replace('_', ' ') for n, v in (self.safety.previous_edges or {}).items()
+                     if v and n.startswith('front' if front else ('rear', 'back'))]
+            raise ValueError(f"Blocked by the {'front' if front else 'back'} cliff sensor "
+                             f"({', '.join(names) or 'edge'} sees no table). Only moving away from the edge "
+                             f"is allowed. If the robot is on the desk, check that sensor's height/angle.")
         self.manual, self.manual_until = motions[direction], now + 0.3
 
     def handle(self, action, now):
@@ -105,7 +142,8 @@ class Application:
             self.manual, self.manual_until = STOP, 0
             self.follow = False
             self.facing.cancel('Emergency stop')
-            self.safety.trip('Operator emergency stop')
+            self.follower.stop('Emergency stop')
+            self.safety.trip('Operator emergency stop', latch=True)
             self.notify('safety', 'Emergency stop. Inspect the robot before resetting.')
         elif action == 'x':
             self.manual, self.manual_until = STOP, 0
@@ -113,12 +151,15 @@ class Application:
         elif action == 'f':
             self.companion.interact('focus', now)
         elif action == 't':
-            self.companion.interact('tap', now)
+            self.handle_taps([1], now)
+        elif action == 'g':
+            self.acknowledge(now)
         elif action in ('1', '2', '3', '4', '5', '6'):
             self.companion.interact(list(State)[int(action)-1].value, now)
         elif action == 'a':
             self.facing.cancel('Following explicitly selected')
             self.follow = not self.follow
+            self.follow_blocked = False
             self.manual_until = 0
             self.motors.stop(now)
         elif self.display and action in ('m', 'r'):
@@ -144,10 +185,79 @@ class Application:
                 edges = self.sensors.read_cliffs()
                 front = next((name for name in edges if name.startswith('front')), next(iter(edges)))
                 self.sensors.set(edge=not edges[front])
+            elif action in ('tap2', 'tap3'):
+                self.sensors.set(taps=int(action[-1]))
             elif action == 'i':
                 self.sensors.set(failed=not self.sensors.failed)
             elif action == 'v' and not self.live_camera:
                 self.camera.set(failed=not self.camera.failed)
+
+    # ------------------------------------------------------------ companion inputs
+    def acknowledge(self, now):
+        """Double tap / web button: stop the break reminder, or snooze focus check-ins."""
+        if self.companion.acknowledge(now):
+            self.notify('focus', 'Break reminder acknowledged. Enjoy your break!')
+            return True
+        if self.companion.state == State.FOCUS:
+            self.attention.snooze_until = now + 300
+            self.facing.cancel('Check-ins snoozed')
+            self.notify('attention', 'Check-ins snoozed for five minutes.')
+            return True
+        return False
+
+    def current_hint(self, now):
+        if self.connect_info is None or now >= self.hint_until:
+            return None
+        try:
+            return self.connect_info()
+        except Exception:
+            return None
+
+    def handle_taps(self, groups, now):
+        for count in groups:
+            if count >= 4:
+                # 4+ taps: show the phone address and pairing code on the robot screen
+                self.hint_until = now + 30
+                self.companion.react('notice', now, 1)
+                self.notify('reaction', f'{count} taps: showing phone connection info.')
+                continue
+            if self.companion.state == State.FOCUS and count == 2:
+                self.acknowledge(now)
+                self.companion.react('happy', now)
+                continue
+            message = self.companion.tap(count, now)
+            self.notify('reaction', message)
+
+    def _proximity_arrival(self, reading, now):
+        """Distance sensor sees something come closer than presence_range_m = someone arrived.
+        Only an approach counts (a nearby wall must not keep the cat awake); ignored while moving."""
+        distance = None
+        if (reading.valid and reading.distance_m is not None and math.isfinite(reading.distance_m)
+                and 0 <= now - reading.timestamp <= self.config.sensor_timeout):
+            distance = reading.distance_m
+        if distance is None or now - self.last_moving < 1.0:
+            self.previous_distance = None
+            return False
+        previous, self.previous_distance = self.previous_distance, distance
+        return (previous is not None and previous >= self.config.presence_range_m + 0.1
+                and distance < self.config.presence_range_m)
+
+    def _update_follower_mission(self, before, now, person_seen):
+        """Which autonomous movement fits the companion state (only while Follow is on)."""
+        state = self.companion.state
+        if person_seen:
+            self.follow_blocked = False
+        if not self.follow or state in (State.FOCUS, State.SLEEPING):
+            if self.follower.active:
+                self.follower.stop('Parked' if self.follow else 'Following off')
+            return
+        if state != before and state == State.CELEBRATION and self.config.celebrate_wiggle:
+            self.follower.start('wiggle', now)
+        elif state != before and state == State.BREAK:
+            self.follower.start('come', now)          # come over and remind them to take a break
+        elif state in (State.GREETING, State.IDLE, State.WAITING):
+            if self.follower.mission is None and not self.follow_blocked:
+                self.follower.start('follow', now)
 
     def tick(self, now, *, render_display=True):
         person = self.camera.snapshot()
@@ -161,36 +271,39 @@ class Application:
             if self.safety.reason:
                 self.facing.cancel('Safety stop')
                 self.manual, self.manual_until = STOP, 0
-                self.follow = False
+                if self.safety.latched or not self.config.auto_rearm:
+                    self.follow = False
+                    self.follower.stop('Safety stop')
                 self.notify('safety', self.safety.reason)
+            elif self.last_safety_reason:
+                self.notify('safety', 'Safety clear; motors armed.')
             self.last_safety_reason = self.safety.reason
-        if self.sensors.tap():
-            if self.companion.state == State.IDLE:
-                self.companion.interact('focus', now)
-                self.drive('stop', now)
-                self.notify('focus', 'Tap started a focus session.')
-            elif self.companion.state == State.FOCUS:
-                self.attention.snooze_until = now + 300
-                self.facing.cancel('Tap acknowledged; check-ins snoozed')
-                self.companion.interact('tap', now)
-            else:
-                self.companion.interact('tap', now)
-            self.notify('reaction', 'Tap input received.')
+        groups = self.sensors.tap_groups() if hasattr(self.sensors, 'tap_groups') else ([1] if self.sensors.tap() else [])
+        if groups:
+            self.handle_taps(groups, now)
+        arrival = self._proximity_arrival(reading, now)
+        if arrival and self.companion.state in (State.SLEEPING, State.WAITING):
+            self.notify('companion', 'Distance sensor: someone approached.')
         before = self.companion.state
-        self.companion.update(detected, now)
+        self.companion.update(detected or arrival, now)
         if before != self.companion.state:
-            messages = {State.GREETING: 'Person detected.',
-                        State.BREAK: 'Focus complete. Break started.',
-                        State.CELEBRATION: 'Session complete.',
+            c = self.companion
+            messages = {State.GREETING: 'Welcome back!' if c.greeting_kind == 'welcome back' else 'Hello! Person detected.',
+                        State.CELEBRATION: 'Focus session complete! Celebrating.',
+                        State.BREAK: 'Break time: stand up, stretch and rest your eyes.',
+                        State.WAITING: 'You left the desk; waiting for you.',
                         State.SLEEPING: 'Companion sleeping.'}
-            if self.companion.state in messages:
-                self.notify('companion', messages[self.companion.state])
-            if self.companion.state in (State.GREETING, State.BREAK):
-                self.facing.request('arrival' if self.companion.state == State.GREETING else 'break', now)
+            if c.state == State.IDLE and before == State.BREAK:
+                self.notify('focus', 'Break over. Ready for another session?')
+            elif c.state in messages:
+                self.notify('companion', messages[c.state])
+            if not self.follow and c.state in (State.GREETING, State.BREAK):
+                self.facing.request('arrival' if c.state == State.GREETING else 'break', now)
+        self._update_follower_mission(before, now, detected)
         nudge = self.attention.update(person, focusing=self.companion.state == State.FOCUS,
                                       paused=self.companion.timer.paused_remaining is not None, now=now)
         if nudge:
-            self.companion.react_until = now + 2
+            self.companion.react('notice', now, 2)
             self.companion.sounds.append('notification')
             self.notify('attention', nudge)
             self.facing.request('attention check-in', now)
@@ -203,9 +316,18 @@ class Application:
                 self.water_elapsed %= 45 * 60
                 self.companion.sounds.append('notification')
                 self.notify('wellbeing', 'Water check: take a sip when you reach a stopping point.')
-        active_state = self.companion.state in (State.GREETING, State.IDLE)
-        auto_motion = self.facing.update(person, reading, now,
-                                        permitted=not self.motors.inhibited and not self.follow and now >= self.manual_until)
+        free = not self.motors.inhibited and now >= self.manual_until
+        auto_motion = self.facing.update(person, reading, now, permitted=free and not self.follower.active)
+        follow_motion = self.follower.update(person, reading, now, front_edge=self.motors.front_edge,
+                                             back_edge=self.motors.back_edge, permitted=free)
+        for kind, message in self.follower.drain_events():
+            self.notify('robot', message)
+            if kind in ('found', 'reached', 'edge'):
+                self.companion.sounds.append(kind)
+            if kind == 'reached':
+                self.companion.react('happy', now)
+            if kind in ('lost', 'stuck'):
+                self.follow_blocked = True
         if now < self.manual_until:
             motion = self.manual
             if (not reading.valid or reading.distance_m is None or
@@ -215,9 +337,8 @@ class Application:
                 motion = STOP
         elif auto_motion != STOP:
             motion = auto_motion
-        elif self.follow and active_state:
-            motion = decide_motion(person, reading, self.config, now,
-                                   rear_verified=not self.hardware or self.config.rear_verified)
+        elif self.follower.active:
+            motion = follow_motion
         else:
             motion = STOP
         # The control loop also guards a stalled/dead safety worker.
@@ -225,14 +346,19 @@ class Application:
         if last_check is None or now - last_check > self.config.command_timeout:
             self.motors.emergency_stop()
         self.motors.command(motion, now)
+        if self.motors.output != STOP:
+            self.last_moving = now
+        if hasattr(self.camera, 'moving'):
+            self.camera.moving = self.motors.output != STOP
         for sound in self.companion.drain_sounds():
             self.audio.play(sound)
         if self.display and render_display:
-            self.display.render(self.companion, now, self.safety.reason)
+            self.display.render(self.companion, now, self.safety.reason, hint=self.current_hint(now))
         if now - self.last_status >= 1:
-            log.info('state=%s person=%s x=%.2f range=%s motor=%s safety=%s',
+            log.info('state=%s person=%s x=%.2f range=%s motor=%s follow=%s safety=%s',
                      self.companion.state.value, detected, person.x, reading.distance_m,
-                     self.motors.output, self.safety.reason or 'ready')
+                     self.motors.output, self.follower.status if self.follow else 'off',
+                     self.safety.reason or 'ready')
             self.last_status = now
 
     def run(self, duration=None, demo=False):
@@ -296,6 +422,7 @@ def main(argv=None):
     parser.add_argument('--headless', action='store_true', help='No Pygame; use --duration for bounded runs')
     parser.add_argument('--mute', action='store_true')
     parser.add_argument('--fullscreen', action='store_true')
+    parser.add_argument('--windowed', action='store_true', help='LED screen in a window instead of fullscreen')
     parser.add_argument('--duration', type=float)
     parser.add_argument('--demo', action='store_true', help='Mock scripted scenario; shortened study timers')
     parser.add_argument('--debug', action='store_true')
@@ -315,7 +442,7 @@ def main(argv=None):
             raise ValueError('--duration must be positive and finite')
         config = load_config(args.config)
         config.autonomy_enabled = config.autonomy_enabled or args.autonomy
-        config.fullscreen = config.fullscreen or args.fullscreen
+        config.fullscreen = (config.fullscreen or args.fullscreen) and not args.windowed
         if args.demo:
             config.focus_seconds, config.break_seconds = 2, 1.5
         app = Application(config, hardware=args.hardware, headless=args.headless, mute=args.mute, live_camera=args.live_camera)

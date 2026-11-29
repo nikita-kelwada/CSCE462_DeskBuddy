@@ -206,13 +206,19 @@ class BehaviorTests(unittest.TestCase):
         self.pet.update(False, 1.99)
         self.assertEqual(self.pet.state, State.FOCUS)
         self.pet.update(False, 2)
-        self.assertEqual(self.pet.state, State.BREAK)
-        self.assertEqual(self.pet.sessions, 1)
-        self.pet.update(False, 3)
+        # Session completion: celebrate first, then the break reminder.
         self.assertEqual(self.pet.state, State.CELEBRATION)
-        self.pet.update(False, 6)
+        self.assertEqual(self.pet.sessions, 1)
+        self.pet.update(False, 2 + self.pet.config.celebration_seconds)
+        self.assertEqual(self.pet.state, State.BREAK)
+        self.assertTrue(self.pet.alert_active(self.pet.entered))
+        end = self.pet.entered + self.pet.config.break_seconds
+        self.pet.update(False, end)
         self.assertEqual(self.pet.state, State.IDLE)
-        self.assertEqual(self.pet.drain_sounds(), ['notification', 'celebration'])
+        sounds = self.pet.drain_sounds()
+        self.assertEqual(sounds[0], 'celebration')
+        self.assertIn('break_alert', sounds)
+        self.assertEqual(sounds[-1], 'break_over')
 
     def test_tap_wakes_and_reacts_without_interrupting_focus(self):
         self.pet.interact('tap', 0)
@@ -248,8 +254,8 @@ class IntegrationTests(unittest.TestCase):
                 app.run(duration=2.95, demo=True)
             outputs = [motion for motion, _ in trace]
             self.assertTrue(any(m.left > 0 and m.right > 0 for m in outputs), 'demo must approach')
-            self.assertTrue(any(m.left < 0 < m.right for m in outputs), 'demo must face left')
-            self.assertTrue(any(m.left < 0 and m.right < 0 for m in outputs), 'mock rear coverage permits reverse')
+            # Follower (test_ev.py behaviour): curve toward a person on the left, inside wheel slowed.
+            self.assertTrue(any(0 <= m.left < m.right for m in outputs), 'demo must curve left')
             edge_outputs = [motion for motion, reason in trace if 'Desk edge' in reason]
             self.assertTrue(edge_outputs, 'demo must exercise the edge fault')
             self.assertTrue(all(m == STOP for m in edge_outputs))
