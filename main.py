@@ -346,6 +346,8 @@ class Application:
         if last_check is None or now - last_check > self.config.command_timeout:
             self.motors.emergency_stop()
         self.motors.command(motion, now)
+        self.companion.approaching = (self.follower.driving and
+                                      self.motors.output.left > 0 and self.motors.output.right > 0)
         if self.motors.output != STOP:
             self.last_moving = now
         if hasattr(self.camera, 'moving'):

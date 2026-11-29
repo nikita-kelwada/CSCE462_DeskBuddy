@@ -7,8 +7,7 @@ Python controller for a CSCE 462 Raspberry Pi 3B+ desktop robot. Simulation is t
 default. It includes motor planning, independent safety monitoring, threaded vision
 and range sensing, six companion states, study timers, a pixel-art cat loaded from
 the original CatMegaFree PNG sheets, and short generated sounds. Blender is not required.
-The original `pepper_ghost.py` and `index.html` display
-prototypes are preserved, and their procedural character remains a fallback.
+The original procedural character remains available as a fallback in `display.py`.
 
 **No physical hardware has been tested.** GPIO pins and driver/sensor models remain
 unassigned in the generic example. The supplied L298N/HC-SR04/Camera Module 3
@@ -72,7 +71,7 @@ python3 web_app.py
 
 Open **http://localhost:8000**. No extra web dependencies are needed. The app starts
 in simulation with the wheels inhibited and following off. The Robot view contains
-person detection status, a hold-to-drive pad, wheel power slider, signed wheel PWM telemetry,
+person detection status, a fixed-speed hold-to-drive pad, signed wheel PWM telemetry,
 individual cliff/IR readings, safety reset, and emergency stop.
 
 ### Drive from the app
@@ -515,7 +514,7 @@ window without `--display`. Automatic following/facing are off by default; leave
 
 With the robot secured and wheels lifted, verify healthy sensors and click
 **Reset safety latch**. Hold ↑ for forward or ↓ for reverse, and release to stop.
-The wheel power slider adjusts drive power. Reverse requires verified rear sensor
+All manual directions use the same fixed motor power. Reverse requires verified rear sensor
 coverage (`rear_verified`); faults still inhibit every direction. The person detection status
 changes between **Person detected** and **No person detected** as you enter/leave
 view. A camera failure shows **Camera unavailable** and inhibits movement.
@@ -553,3 +552,8 @@ browser check above; it refuses hardware mode.
 
 The physical configuration requirements above still apply. This interface does
 not bypass missing hardware, cliff monitoring, range validation, or rear coverage.
+
+Timer lengths are editable on Desk in minutes or seconds. For a quick simulation,
+set focus to 10 seconds and break to 5 seconds, save, then start. The separate
+LED countdown and cat reactions use the same controller state; see
+[web controls](docs/WEB_APP.md#quick-focus-and-break-test).

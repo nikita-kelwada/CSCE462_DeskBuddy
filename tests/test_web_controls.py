@@ -88,6 +88,30 @@ class WebControlTests(unittest.TestCase):
         finally:restored.close()
         with self.assertRaises(ValueError):d.command('/api/display',{'action':'settings','mirror':'yes'})
 
+    def test_manual_api_uses_same_fixed_speed_for_every_direction(self):
+        d=self.dashboard
+        fixed=min(d.app.config.forward_speed,d.app.config.reverse_speed,d.app.config.turn_speed)
+        with patch.object(d.app,'drive') as drive:
+            for sequence,direction in enumerate(('up','down','left','right')):
+                d.command('/api/drive',dict(client='fixed-speed',sequence=sequence,
+                          epoch=d.drive_epoch,direction=direction,speed=.01))
+                self.assertEqual(drive.call_args.args[0],direction)
+                self.assertEqual(drive.call_args.args[2],fixed)
+
+    def test_short_lengths_persist_without_changing_running_timer(self):
+        d=self.dashboard
+        d.command('/api/settings',dict(focus_seconds=10,break_seconds=5))
+        d.command('/api/timer',dict(action='start'))
+        deadline=d.app.companion.timer.deadline
+        d.command('/api/settings',dict(focus_seconds=7,break_seconds=3))
+        self.assertEqual(d.app.companion.timer.deadline,deadline)
+        self.assertEqual(d.app.companion.timer.total_seconds,10)
+        restored=Dashboard(Config(),self.path)
+        try:
+            self.assertEqual(restored.snapshot()['focus_seconds'],7)
+            self.assertEqual(restored.snapshot()['break_seconds'],3)
+        finally:restored.close()
+
 
 try:
     import pygame
@@ -112,4 +136,41 @@ class DisplayAudioTests(unittest.TestCase):
                 self.assertEqual(d.app.companion.timer.deadline,deadline)
                 self.assertEqual(d.snapshot()['state'],'focus')
                 d.app.audio.play('tap')
+            finally:d.close()
+
+    def test_led_tracks_short_focus_pause_completion_and_sleep(self):
+        from behaviors import State
+        with patch.dict(os.environ,{'SDL_VIDEODRIVER':'dummy','SDL_AUDIODRIVER':'dummy'}):
+            d=Dashboard(Config(),':memory:')
+            try:
+                d.command('/api/settings',dict(focus_seconds=3,break_seconds=2))
+                d.command('/api/display',dict(action='open'));d.display_step()
+                window=d.app.display;cat=window.character;pet=d.app.companion
+                cat.behavior.night_start=cat.behavior.night_end=None
+                d.command('/api/timer',dict(action='start'))
+                start=pet.timer.deadline-3
+                window.render(pet,start,'')
+                self.assertTrue(cat.behavior.focus_active)
+                with patch.object(cat.overlay_renderer,'draw') as overlay:
+                    d.command('/api/timer',dict(action='pause'))
+                    remaining=pet.timer.remaining(start)
+                    elapsed=cat.behavior.elapsed
+                    window.render(pet,start+.2,'')
+                    self.assertTrue(overlay.call_args.kwargs['focus_active'])
+                    self.assertEqual(overlay.call_args.kwargs['remaining'],remaining)
+                    self.assertGreater(cat.behavior.elapsed,elapsed) # Pet does not pause.
+                    d.command('/api/timer',dict(action='resume'))
+                    end=pet.timer.deadline+.01
+                    pet.update(False,end);window.render(pet,end,'')
+                    self.assertEqual(pet.state,State.CELEBRATION)
+                    self.assertFalse(overlay.call_args.kwargs['focus_active'])
+                self.assertFalse(cat.behavior.focus_active)
+                self.assertTrue(cat.behavior.celebrating or cat.behavior.pending_celebration)
+                self.assertEqual(d.snapshot()['display']['animation'],cat.behavior.animation_name)
+                pet.transition(State.SLEEPING,end+1)
+                window.render(pet,end+5,'')
+                self.assertEqual(cat.behavior.animation_name,'sleeping')
+                pet.transition(State.IDLE,end+6)
+                window.render(pet,end+10,'')
+                self.assertNotEqual(cat.behavior.animation_name,'sleeping')
             finally:d.close()

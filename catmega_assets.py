@@ -6,7 +6,7 @@ import pygame
 from sprite_animation import AnimationClip, SpriteSheet, pixel_scale
 
 DEFAULT_ROOT = Path(__file__).resolve().parent / 'CatMegaFree'
-DEFAULT_FPS = {'idle':8, 'box':6, 'sleeping':3, 'sitting':1,
+DEFAULT_FPS = {'idle':8, 'box':6, 'sleeping':3, 'sitting':1, 'approach':10,
                'dance':8, 'excited':8, 'waiting':6, 'licking':6,
                'chilling':3, 'box1':6, 'box2':6}
 OPTIONAL_CLIPS = ('dance','excited','waiting','licking','chilling','box1','box2')
@@ -80,6 +80,13 @@ def load_catmega_assets(root=None, *, fps=None):
                   'sitting':AnimationClip((idle[0],), rates['sitting'])}
     for name, regions in POCHI_ANIMATIONS.items():
         animations[name] = AnimationClip(sheets['pochi'].regions(regions), rates[name])
+    # Original AllCatsDemo Siamese strip: thirteen 32px cells, including the jump arc.
+    # Keep Mochi idle/box and Pochi sleep unchanged; this clip is only for approach motion.
+    approach_path = root/'Siamese'/'JumpCatttt.png'
+    if approach_path.is_file():
+        sheets['approach'] = SpriteSheet(approach_path, (416,32))
+        frames = sheets['approach'].horizontal_strip((32,32), 13)
+        animations['approach'] = AnimationClip(tuple(pixel_scale(frame,factor=2) for frame in frames), rates['approach'])
     # Optional sheets are not bundled in the supplied free download. Never
     # substitute the watermarked preview or invent frames when these are absent.
     # Support single-row 32px or 64px cells (the two inspected pack sizes); reject

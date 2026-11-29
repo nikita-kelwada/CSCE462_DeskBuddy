@@ -8,9 +8,9 @@ Start the local controller with simulated hardware:
 
 Open http://localhost:8000. The app has three views:
 
-- **Desk:** add/edit/delete/complete tasks, select a task, choose a 25/50-minute
-  focus preset or custom duration, start/pause/resume/reset, and inspect sessions.
-- **Robot:** explicit safety reset, hold-to-drive, wheel power, following/facing,
+- **Desk:** add/edit/delete/complete tasks, select a task, type focus and break lengths
+  in minutes or seconds, start/pause/resume/reset, and inspect sessions.
+- **Robot:** explicit safety reset, hold-to-drive at one fixed speed, following/facing,
   person-detection status, cliff/IR/range readings, events, and mock fault inputs.
 - **Settings:** robot volume/mute/test beep, optional browser chimes, LED window
   open/close, reflector mirroring/rotation, presence reminders and automatic facing.
@@ -44,12 +44,45 @@ Switching away from Robot also stops manual driving. Arrow keys drive only in th
 Robot view. Pointer/touch release, cancellation, blur, disconnect leases, sensor
 faults and the existing watchdogs still stop the outputs.
 
+## Quick focus and break test
+
+In **Desk**, set Focus length to **10**, select **Seconds**, set Break length to
+**5**, select **Seconds**, then click **Save lengths** and **Start focus**.
+Both fields stay visible; valid lengths are 1 second to 120 minutes each. Ordinary
+sessions use the same fields with Minutes selected. Unsaved edits survive polling.
+Changes apply to the next session and never replace a running countdown.
+
+Open the LED screen from Desk or Settings. During focus, its top-right countdown
+uses the same timer as the dashboard. Pause freezes the countdown while the cat
+keeps animating; reset hides the countdown. After 10 seconds the dashboard enters
+the 5-second break, the LED countdown disappears, and the cat plays its existing
+celebration clip after finishing its current cycle. No working scene is added.
+Task completion shows its brief XP notification without replacing the animation.
+**Settings → Cat animation** reports the actual clip drawn by the LED renderer.
+Sleep/Wake controls the same renderer. Missing Dance/Excited sheets still use the
+existing box celebration fallback; no new sprite art is fabricated.
+
+For the connected Pi HDMI screen, run the controller on the Pi's desktop:
+
+```sh
+.venv/bin/python web_app.py --sound --display --fullscreen
+```
+
+The browser may run on another computer, but the Pygame output is on the machine
+running Python. Default geometry is 800×480, configurable in `config.py`/local JSON.
+This does not verify a physical monitor or reflector; test their placement on the Pi.
+
+Manual web driving uses the minimum of configured forward/reverse/turn power
+limits for every direction (18% with the default configuration). Client requests
+cannot change that power. Acceleration limiting, safety stops and reverse coverage
+checks remain active. This is fixed motor power, not closed-loop measured tire speed.
+
 ## Task editing and preferences
 
 Editing a task changes its title/project while preserving its ID, completion
 state and selected-task identity. Existing tasks/sessions are retained. The app
-uses the existing SQLite database and token/origin/pairing protections. Timer
-presets apply to the next session; changes never silently alter an active session.
+uses the existing SQLite database and token/origin/pairing protections. Saved timer
+lengths apply to the next session; changes never silently alter an active session.
 
 New API commands:
 
@@ -72,7 +105,7 @@ node scripts/check_robot_ui.mjs --url http://localhost:8000
 ```
 
 The browser check refuses real hardware mode. Use an idle simulation with healthy
-mock signals; it tests actual task forms/editing, focus presets and pause/resume,
+mock signals; it tests actual task forms/editing, typed lengths, short focus/break completion and pause/resume,
 volume/mute/beep availability, separate LED open/close, mirror settings, mouse and
 touch driving, cliff latch/reset, stop-on-navigation, hidden drive keys outside
 Robot, and layouts at 320/390/768 pixels. It also checks that the web page contains

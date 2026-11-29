@@ -86,7 +86,8 @@ class OverlayRenderer:
         self.last_rects = {}
         countdown = focus_countdown(focus_active,remaining)
         if countdown:
-            image = self._text(pygame,'focus',countdown,size,(228,238,228),width//3)
+            countdown_size = max(28,min(44,round(height*.09)))
+            image = self._text(pygame,'focus',countdown,countdown_size,(228,238,228),width//3)
             rect = image.get_rect(topright=(width-margin,margin))
             surface.blit(image,rect)
             self.last_rects['focus'] = rect

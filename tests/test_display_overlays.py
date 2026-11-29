@@ -76,6 +76,7 @@ class OverlayRenderingTests(unittest.TestCase):
         rect=r.last_rects['focus']
         self.assertGreater(rect.left,600);self.assertLess(rect.top,30)
         self.assertEqual(r.cache['focus'][0][0],'25:00')
+        self.assertGreaterEqual(rect.height,28)
         cached=r.cache['focus'][1]
         self.display.render(self.pet,10.3,'')
         self.assertIs(cached,r.cache['focus'][1])

@@ -17,3 +17,7 @@
 .moving-tag .walker{display:inline-block;font-size:14px;animation:walk-bob .5s ease-in-out infinite alternate}
 @keyframes walk-bob{from{transform:translateY(0) rotate(-6deg)}to{transform:translateY(-2px) rotate(6deg)}}
 @media(prefers-reduced-motion:reduce){.moving-tag .walker{animation:none}}
+
+/* Explicit durations stay visible, including seconds for short demonstrations. */
+#settings-form{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#settings-form select{display:block;width:100%;margin-top:5px;padding:7px;font-size:11px;background:#fffdf7;border:1px solid #d9c7b2;border-bottom-width:2px;border-radius:0}

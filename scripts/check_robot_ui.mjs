@@ -100,6 +100,11 @@ try{
   await until("state.tasks.some(t=>t.title==='Write lab report'&&t.done)",'Task completion saved');
   await evaluate("document.querySelector('[data-minutes=\"45\"]').click()");await until('state.focus_seconds===2700','45-minute preset');
   await evaluate("document.querySelector('[data-minutes=\"25\"]').click()");await until('state.focus_seconds===1500','25-minute preset');
+  assert.equal(await evaluate("document.getElementById('drive-speed')"),null,'No user-adjustable wheel speed');
+  await evaluate("document.getElementById('focus-duration').value=1;document.getElementById('focus-unit').value='60';document.getElementById('break-duration').value=2;document.getElementById('break-unit').value='60';document.getElementById('settings-form').requestSubmit()");
+  await until('state.focus_seconds===60&&state.break_seconds===120','Typed durations in minutes saved');
+  await evaluate("document.getElementById('focus-duration').value=10;document.getElementById('focus-unit').value='1';document.getElementById('break-duration').value=5;document.getElementById('break-unit').value='1';document.getElementById('settings-form').requestSubmit()");
+  await until('state.focus_seconds===10&&state.break_seconds===5','Typed durations in seconds saved');
   await evaluate("document.getElementById('timer-main').click()");await until("state.state==='focus'",'Focus starts');
   await evaluate("document.getElementById('timer-main').click()");await until('state.paused','Focus pauses');
   const pausedRemaining=await evaluate('state.remaining');await delay(900);assert.equal(await evaluate('state.remaining'),pausedRemaining);
@@ -117,6 +122,19 @@ try{
   await api('/api/display',{action:'settings',mirror:initial.display.mirror});await delay(800);
   await evaluate("document.getElementById('display-toggle').click()");await until('state.display.enabled','Separate LED window opens');
   assert.equal(await evaluate("document.querySelectorAll('canvas,video,img').length"),0);
+  await view('desk');
+  await evaluate("document.getElementById('focus-duration').value=2;document.getElementById('break-duration').value=2;document.getElementById('settings-form').requestSubmit()");
+  await until('state.focus_seconds===2&&state.break_seconds===2','Two-second simulation lengths');
+  const sessionsBefore=await evaluate('state.today.sessions');
+  await evaluate("document.getElementById('timer-main').click()");
+  await until("state.state==='focus'",'Short focus starts');
+  await until(`state.state==='celebration'&&state.today.sessions===${sessionsBefore+1}`,'Focus finishes and celebrates');
+  await until("state.state==='break'",'Celebration starts break');
+  await until("state.state==='idle'",'Short break finishes');
+  assert.ok(await evaluate('state.display.animation'),'Real LED sprite is rendered during timer cycle');
+  await evaluate("document.getElementById('timer-reset').click()");await until("state.state==='idle'",'Short test resets');
+  await api('/api/settings',{focus_seconds:initial.focus_seconds,break_seconds:initial.break_seconds});
+  await view('settings');
   await evaluate("document.getElementById('display-toggle').click()");await until('!state.display.enabled&&!state.display.requested','LED window closes');
   assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).audio.available,initial.audio.available,'Closing LED does not close speaker');
   await evaluate("document.getElementById('coach-toggle').click()");await until(`state.attention.enabled===${!initial.attention.enabled}`,'Reminder preference');
@@ -171,7 +189,7 @@ try{
   await shot('desk-mobile.png');await view('robot');await shot('robot-mobile.png');await view('settings');await shot('settings-mobile.png');
   assert.deepEqual(errors,[],'No browser runtime errors');
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/api/camera'))"),false,'No camera images requested');
-  console.log('Browser checks passed: task add/edit/select/complete, focus presets/start/pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera/pet preview, 320/390/768px layouts, zero JS errors.');
+  console.log('Browser checks passed: task add/edit/select/complete, typed minute/second lengths, short focus/break completion, pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera/pet preview, 320/390/768px layouts, zero JS errors.');
   console.log(`Screenshots: ${profile}`);
 }catch(error){
   if(socket?.readyState===WebSocket.OPEN){try{await shot('failure.png');console.error('Diagnostics:',await evaluate("({notice:document.getElementById('notice').textContent,connection:document.getElementById('connection').textContent,view:document.body.dataset.view,viewport:[innerWidth,innerHeight]})"));console.error('Screenshot:',join(profile,'failure.png'));}catch{}}

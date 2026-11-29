@@ -48,6 +48,10 @@ Taps are ignored while the speaker plays or the wheels move, because both shake 
   turning steps, curve toward the person, stop at `follow_target_m` (25 cm) or when a face
   fills the frame, re-face if they move. It parks during focus and while sleeping.
   `follow_enabled: true` in the config turns it on at startup.
+  While both wheels drive forward toward the person, the screen loops the Siamese
+  jump from `AllCatsDemo` (13 frames, 10 FPS). Stopping, reversing or turning in
+  place ends the jump and restores the existing Mochi idle animation. Focus and
+  sleep retain their existing animations. The focus countdown uses larger text.
 * **Cliffs are directional** (`cliff_mode: directional`): a front edge blocks any forward wheel
   motion and brakes immediately (GPIO callback); a back edge blocks reversing. Edges front
   **and** back = robot lifted → stop. After a front edge, following backs off once and

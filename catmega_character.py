@@ -64,6 +64,7 @@ class CatMegaCharacter:
         if self.previous_sessions is not None and companion.sessions > self.previous_sessions:
             self.completion('focus')
         self.previous_sessions = companion.sessions
+        self.behavior.set_approaching(companion.approaching and state not in ('sleeping', 'focus'))
         self.behavior.update(dt)
         scale = max(1,min(surface.get_width()//64,(surface.get_height()-72)//64))
         center = surface.get_rect().center

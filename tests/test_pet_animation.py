@@ -56,6 +56,14 @@ class SpriteAnimationTests(unittest.TestCase):
             self.assertGreater(pygame.mask.from_surface(frame).count(),0)
             self.assertEqual(frame.get_at((0,0)).a,0)
 
+    def test_siamese_approach_uses_all_original_jump_frames(self):
+        sheet = SpriteSheet(ROOT/'CatMegaFree/Siamese/JumpCatttt.png', (416,32))
+        clip = self.assets.animations['approach']
+        self.assertEqual(len(clip.frames),13)
+        for frame, source in zip(clip.frames,sheet.horizontal_strip((32,32),13)):
+            self.assertEqual(pygame.image.tobytes(frame,'RGBA'),
+                             pygame.image.tobytes(pixel_scale(source,factor=2),'RGBA'))
+
     def test_ui_crops_have_expected_geometry_and_alpha(self):
         for name in ('play_outline','pause','stop','check_filled','paw_peach'):
             frame = self.assets.ui[name]
@@ -148,6 +156,28 @@ class BehaviorTests(unittest.TestCase):
         defaults = dict(rng=random.Random(3),hold_seconds=(2,2),inactivity_seconds=10000,night_start=None,night_end=None)
         defaults.update(kwargs)
         return PetAnimationBehavior(self.clips,**defaults)
+
+    def test_approach_loops_without_restarting_then_returns_to_original_idle(self):
+        self.clips['approach'] = AnimationClip(self.clips['idle'].frames,4)
+        b = self.make()
+        b.set_approaching(True)
+        b.update(.25,hour=12)
+        self.assertEqual(b.animation_name,'approach')
+        self.assertEqual(b.manager.player.frame_index,1)
+        b.set_approaching(True)
+        self.assertEqual(b.manager.player.frame_index,1)
+        b.update(1,hour=12)
+        self.assertEqual(b.manager.player.frame_index,1)
+        b.set_approaching(False)
+        self.assertEqual(b.animation_name,'idle')
+        self.assertIs(b.manager.player.clip,self.clips['idle'])
+        self.assertNotIn('approach',b.choices)
+
+    def test_older_asset_packs_keep_idle_when_approach_is_unavailable(self):
+        b = self.make()
+        b.set_approaching(True)
+        self.assertEqual(b.animation_name,'idle')
+        self.assertFalse(b.approaching)
 
     def test_completion_waits_for_full_cycle_then_returns_to_normal(self):
         b = self.make();b.update(.3,hour=12);b.completion('task')

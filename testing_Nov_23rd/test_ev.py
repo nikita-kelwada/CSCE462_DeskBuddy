@@ -1454,6 +1454,9 @@ def load_sprite_clips():
 
     clips = {"sit": (strip(os.path.join(root, "MochiFree", "Idle.png"), 32, 10), 8),
              "box": (strip(os.path.join(root, "MochiFree", "Box3.png"), 32, 4), 6)}
+    approach = os.path.join(root, "Siamese", "JumpCatttt.png")
+    if os.path.isfile(approach):
+        clips["approach"] = (strip(approach, 32, 13), 10)
     pochi = os.path.join(root, "PochiFree", "FreeSprites.png")
     if os.path.isfile(pochi):
         clips["eat"] = (strip(pochi, 64, 4, y=0), 5)          # cat eating from a bowl
@@ -1466,6 +1469,7 @@ def load_sprite_clips():
         clips["paw"] = ([im.crop((64, 32, 80, 48))], 1)       # paw button
     for want, fallback in (("eat", "box"), ("startled", "sit"), ("sleep", "sit")):
         clips.setdefault(want, clips[fallback])
+    clips.setdefault("approach", clips["sit"])
     return clips
 
 
@@ -1478,7 +1482,7 @@ class CatScreen(threading.Thread):
         "waking":    ("sleep",    "waking up...",            False, None,   None),
         "searching": ("sit",      "looking for you...",      False, "look", None),
         "found":     ("sit",      "there you are!",          False, None,   "bubble"),
-        "driving":   ("sit",      "on my way!",              False, "hop",  None),
+        "driving":   ("approach", "on my way!",              False, None,   None),
         "edge":      ("startled", "whoa, edge!",             False, "shake", None),
         "alert":     ("box",      "tap me twice!",           True,  None,   "paw"),
         "happy":     ("eat",      "yay! focus time is over", False, None,   None),
@@ -1526,7 +1530,7 @@ class CatScreen(threading.Thread):
                 for st in ("idle", "greeting", "sleeping", "celebration"):
                     drawn = draw_cat_frames(st, (int(W * 0.6), int(H * 0.7)))
                     frames[st] = ([to_surf(im.tobytes(), im.size, "RGB").convert() for im, _ in drawn], 5)
-                for want, have in (("sit", "idle"), ("box", "greeting"), ("eat", "celebration"),
+                for want, have in (("approach", "idle"), ("sit", "idle"), ("box", "greeting"), ("eat", "celebration"),
                                    ("startled", "greeting"), ("sleep", "sleeping")):
                     frames[want] = frames[have]
             font = pygame.font.Font(None, max(28, H // 10))

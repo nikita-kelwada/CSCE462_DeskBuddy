@@ -40,6 +40,7 @@ class PetAnimationBehavior:
         self.celebration_seconds = celebration_seconds
         self.elapsed = self.last_activity = 0.0
         self.focus_active = False
+        self.approaching = False
         self.sleep_override = None
         self.celebrating = False
         self.pending_celebration = False
@@ -71,6 +72,8 @@ class PetAnimationBehavior:
 
     @property
     def mode(self):
+        if self.approaching:
+            return 'approaching'
         if self.animation_name == 'sleeping':
             return 'sleeping'
         if self.celebrating:
@@ -87,6 +90,17 @@ class PetAnimationBehavior:
     def activity(self):
         """Call on a user interaction/presence event; never restarts a clip."""
         self.last_activity = self.elapsed
+
+    def set_approaching(self, active):
+        """Override ambient poses only during actual forward following movement."""
+        active = bool(active) and 'approach' in self.manager.animations
+        if active == self.approaching:
+            return
+        self.approaching = active
+        self.celebrating = False
+        self._play('approach' if active else 'idle')
+        self.activity()
+        self.switch_after = self._next_hold()
 
     def completion(self, kind='task'):
         if kind not in ('task', 'habit', 'focus'):
@@ -158,6 +172,11 @@ class PetAnimationBehavior:
         if type(hour) is not int or not 0 <= hour <= 23:
             raise ValueError('Hour must be an integer from 0 to 23')
         if self.paused:
+            return
+        if self.approaching:
+            self.manager.update(dt)
+            self.elapsed += dt
+            self.activity()
             return
         until_boundary = max(0, self.manager.player.clip.duration-self.manager.player.elapsed)
         if dt + 1e-12 < until_boundary:

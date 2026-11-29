@@ -15,4 +15,4 @@ CatPilot.blend and catPilotTex.png are preserved downloads. The application does
 not open these files or invoke Blender. They are not required to run the cat.
 
 Optional sound overrides: greeting.wav, notification.wav, celebration.wav, tap.wav.
-Original display prototypes remain in ../pepper_ghost.py and ../index.html.
+The original procedural character remains available as a fallback in ../display.py.

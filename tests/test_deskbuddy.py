@@ -298,6 +298,21 @@ class ApplicationTests(unittest.TestCase):
             self.app.tick(time.monotonic())
             time.sleep(.01)
 
+    def test_approach_display_follows_motor_output_and_stops_on_safety_inhibit(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        def approach(*args, **kwargs):
+            a.follower.driving = True
+            return Motion(.2,.2)
+        a.follow = True
+        with patch.object(a.follower,'update',side_effect=approach):
+            self.tick_for(.03)
+            self.assertTrue(a.companion.approaching)
+            a.safety.trip('Operator emergency stop')
+            self.tick_for(.02)
+            self.assertEqual(a.motors.output,STOP)
+            self.assertFalse(a.companion.approaching)
+
     def test_double_tap_acknowledges_break_and_triple_tap_purrs(self):
         a = self.app
         a.companion.interact('focus', time.monotonic())
@@ -429,6 +444,32 @@ class HardwareAdapterTests(unittest.TestCase):
 
 @unittest.skipUnless(__import__('importlib').util.find_spec('pygame'), 'pygame not installed')
 class EffectsRenderTests(unittest.TestCase):
+    def test_approach_changes_only_movement_clip_and_focus_stays_parked(self):
+        os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
+        import pygame
+        pygame.display.init()
+        pygame.font.init()
+        from catmega_character import CatMegaCharacter
+        c = Config()
+        cat = CatMegaCharacter(c, ROOT / 'CatMegaFree')
+        surface = pygame.Surface((480,320))
+        pet = Companion(c,0)
+        try:
+            pet.transition(State.IDLE,0)
+            cat.draw(pygame,surface,pet,0)
+            pet.approaching = True
+            cat.draw(pygame,surface,pet,.1)
+            self.assertEqual(cat.behavior.animation_name,'approach')
+            pet.approaching = False
+            cat.draw(pygame,surface,pet,.2)
+            self.assertEqual(cat.behavior.animation_name,'idle')
+            pet.approaching = True
+            pet.transition(State.FOCUS,.3)
+            cat.draw(pygame,surface,pet,.3)
+            self.assertEqual(cat.behavior.animation_name,'idle')
+        finally:
+            pygame.quit()
+
     def test_every_state_and_reaction_renders(self):
         os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
         import pygame

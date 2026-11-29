@@ -1,4 +1,5 @@
 'use strict';
+let timerSettingsDirty=false;
 const $ = id => document.getElementById(id);
 let state=null,receivedAt=0,busy=false,selectedMode='focus',connected=false,currentView='desk';
 let taskSignature='',historySignature='',eventSignature='',lastEventId=null,audioContext=null,noticeTimer;
@@ -48,9 +49,6 @@ function accept(next){
   $('follow-button').textContent=r.follow?'Stop following':'Follow person';$('follow-button').setAttribute('aria-pressed',String(r.follow));
   $('camera-target').textContent=!r.camera_valid?'Detection unavailable':r.person?'Person detected':'No person detected';
   $('hardware-note').textContent=hardware?'Real motor outputs. Sensor faults lock all movement.':'Simulated wheels and sensors. No physical outputs.';
-  $('drive-speed').max=Math.round(r.drive_limit*100);$('drive-speed').min=Math.min(5,Math.round(r.drive_limit*100));
-  if(Number($('drive-speed').value)>r.drive_limit*100)$('drive-speed').value=Math.floor(r.drive_limit*100);
-  $('speed-value').textContent=`${$('drive-speed').value}%`;
   for(const b of document.querySelectorAll('[data-drive]'))b.disabled=!connected||r.inhibited||!!next.error||b.dataset.drive==='down'&&!r.reverse_allowed;
   $('face-me').disabled=r.inhibited||!!next.error;
   if(driving&&(r.inhibited||next.drive_epoch!==driveLeaseEpoch))endDrive();
@@ -61,7 +59,10 @@ function accept(next){
   const signature=JSON.stringify([next.tasks,next.active_task]);if(signature!==taskSignature){taskSignature=signature;renderTasks();}
   const history=JSON.stringify(next.sessions);if(history!==historySignature){historySignature=history;renderHistory();}
   if(!$('settings-form').contains(document.activeElement)){
-    $('focus-minutes').value=+(next.focus_seconds/60).toFixed(3);$('break-minutes').value=+(next.break_seconds/60).toFixed(3);
+    if(!timerSettingsDirty)for(const kind of ['focus','break']){
+      const seconds=next[`${kind}_seconds`],unit=seconds%60===0?60:1;
+      $(`${kind}-unit`).value=String(unit);$(`${kind}-duration`).max=7200/unit;$(`${kind}-duration`).value=seconds/unit;
+    }
   }
   const audio=next.audio;
   if(document.activeElement!==$('robot-volume'))$('robot-volume').value=Math.round(audio.volume*100);
@@ -77,6 +78,7 @@ function accept(next){
   $('display-error').hidden=!display.error;$('display-error').textContent=display.error||'';
   if(document.activeElement!==$('display-mirror'))$('display-mirror').checked=display.mirror;
   if(document.activeElement!==$('display-rotate'))$('display-rotate').checked=display.rotate_180;
+  $('cat-animation').textContent=display.animation?display.animation.replaceAll('_',' '):display.enabled?'Starting…':'Screen closed';
   $('companion-state').textContent=next.state.charAt(0).toUpperCase()+next.state.slice(1);
   $('robot-rest').dataset.robot=next.state==='sleeping'?'wake':'sleep';$('robot-rest').textContent=next.state==='sleeping'?'Wake':'Sleep';
   const attention=next.attention;
@@ -184,7 +186,15 @@ for(const mode of ['focus','break'])$(`${mode}-tab`).addEventListener('click',()
 $('task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{title:$('task-title').value,project:$('task-project').value}))$('task-title').value='';});
 $('edit-task-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('tasks',{action:'edit',id:Number($('edit-task-id').value),title:$('edit-task-title').value,project:$('edit-task-project').value}))$('edit-task-dialog').close();});
 for(const id of ['edit-task-close','edit-task-cancel'])$(id).addEventListener('click',()=>$('edit-task-dialog').close());
-$('settings-form').addEventListener('submit',async e=>{e.preventDefault();if(await command('settings',{focus_seconds:Number($('focus-minutes').value)*60,break_seconds:Number($('break-minutes').value)*60})){setBreakCustom(false);updateTimer();message('Timer settings saved.');}});
+$('settings-form').addEventListener('input',()=>{timerSettingsDirty=true;});
+for(const kind of ['focus','break'])$(`${kind}-unit`).addEventListener('change',()=>{
+  timerSettingsDirty=true;$(`${kind}-duration`).max=7200/Number($(`${kind}-unit`).value);
+});
+$('settings-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const values=Object.fromEntries(['focus','break'].map(kind=>[`${kind}_seconds`,Number($(`${kind}-duration`).value)*Number($(`${kind}-unit`).value)]));
+  if(await command('settings',values)){timerSettingsDirty=false;setBreakCustom(false);accept(state);message('Lengths saved for the next session.');}
+});
 for(const b of document.querySelectorAll('[data-robot]'))b.addEventListener('click',async()=>{const ok=await command('robot',{action:b.dataset.robot});if(ok&&b.dataset.robot==='reset')b.blur();});
 $('face-me').addEventListener('click',()=>command('autonomy',{action:'face'}));$('park-robot').addEventListener('click',()=>command('autonomy',{action:'park'}));
 $('autonomy-toggle').addEventListener('click',()=>command('autonomy',{action:'toggle'}));
@@ -208,7 +218,7 @@ async function sendDrive(direction){
   if(!state) return;
   const sequence=++driveSequence;
   try{
-    const response=await timedFetch('/api/drive',{method:'POST',keepalive:direction==='stop',headers:{'Content-Type':'application/json','X-Control-Token':state.token},body:JSON.stringify({client:driveClient,sequence,direction,epoch:driveLeaseEpoch || state.drive_epoch,speed:Number($('drive-speed').value)/100})},1800);
+    const response=await timedFetch('/api/drive',{method:'POST',keepalive:direction==='stop',headers:{'Content-Type':'application/json','X-Control-Token':state.token},body:JSON.stringify({client:driveClient,sequence,direction,epoch:driveLeaseEpoch || state.drive_epoch})},1800);
     const next=await response.json();
     if(!response.ok) throw new Error(next.error || 'Drive command failed.');
     if(sequence===driveSequence) accept(next);
@@ -241,7 +251,6 @@ for(const button of document.querySelectorAll('[data-drive]')){
 document.addEventListener('pointerup',()=>{if(!keyboardDrive) endDrive();});
 document.addEventListener('pointercancel',endDrive);
 $('drive-stop').addEventListener('click',()=>{if(driving) endDrive();else sendDrive('stop');});
-$('drive-speed').addEventListener('input',()=>{$('speed-value').textContent=`${$('drive-speed').value}%`;});
 const driveKeys={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right'};
 document.addEventListener('keydown',event=>{
   if(currentView!=='robot')return;

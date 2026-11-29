@@ -36,6 +36,7 @@ class Companion:
         self.state = State.SLEEPING
         self.entered = self.last_activity = now
         self.person_present = False
+        self.approaching = False  # Set from actual motor output by the controller.
         self.absent_since = now
         self.timer = Countdown()
         self.sessions = 0

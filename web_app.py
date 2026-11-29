@@ -240,7 +240,8 @@ class Dashboard:
                     'audio': {'available': a.audio.available, 'volume': a.audio.volume},
                     'display': {'enabled': a.display is not None, 'requested':self.display_requested,
                                 'error':self.display_error, 'mirror':a.config.mirror,
-                                'rotate_180':a.config.rotate_180},
+                                'rotate_180':a.config.rotate_180,
+                                'animation':getattr(getattr(getattr(a.display, 'character', None), 'behavior', None), 'animation_name', None)},
                     'drive_epoch': self.drive_epoch,
                     'error': self.error, 'state': a.companion.state.value,
                     'remaining': a.companion.timer.remaining(now),
@@ -291,7 +292,9 @@ class Dashboard:
                         and now < a.manual_until):
                     raise ValueError('Another controller is driving. Wait for it to release.')
                 self.drive_sequences[client] = sequence
-                a.drive(direction, now, data.get('speed'))
+                # Manual controls have one fixed speed, bounded by every direction's limit.
+                # Old clients cannot override it by sending a speed field.
+                a.drive(direction, now, min(a.config.forward_speed, a.config.reverse_speed, a.config.turn_speed))
                 self.drive_owner = None if direction == 'stop' else client
             elif path == '/api/display':
                 action = data.get('action')

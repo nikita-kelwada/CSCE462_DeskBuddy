@@ -31,6 +31,7 @@ class Audio:
         self.volume = float(volume)
         if not enabled:
             self.set_volume(volume)
+            
             return
         if backend == 'cat':
             try:
