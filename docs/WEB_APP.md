@@ -10,6 +10,7 @@ Open http://localhost:8000. The app has three views:
 
 - **Focus:** add/edit/delete/complete tasks, select a task, type focus and break lengths
   in minutes or seconds, start/pause/resume/reset, and inspect sessions.
+- **Shop:** XP balance, actual idle previews, permanent 25-XP unlocks and free equipping.
 - **Robot:** explicit safety reset, hold-to-drive at one fixed speed, following/facing,
   person-detection status, cliff/IR/range readings, events, and mock fault inputs.
 - **Settings:** robot volume/mute/test beep, optional browser chimes, presence
@@ -103,8 +104,9 @@ POST /api/display  {"action":"settings","mirror":true,"rotate_180":false}
 ```
 
 `GET /api/state` reports requested/actual display state and any display error.
-No new habits, XP ledger, pet-care system or gameplay was added as part of this UI
-change. Existing completion display hooks and timer recovery remain in place.
+The XP wallet and avatar shop extend the existing completion hooks and timer
+recovery. See [XP and avatars](XP_AVATARS.md) for rewards, migration and Pi checks.
+No furniture, levels or pet-care meters are implemented.
 
 ## Verification
 

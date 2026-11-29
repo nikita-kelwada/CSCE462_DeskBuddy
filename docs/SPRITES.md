@@ -30,7 +30,8 @@ countdown and brief XP/level text. The countdown reads the existing focus timer;
 it does not run a separate clock. A paused timer does not pause the cat.
 
 The screen faces the user directly; keep `mirror: false`. The browser controls
-sessions but contains no cat canvas or camera stream. Start the cat with `--display`.
+sessions and shows actual idle-sprite previews for the avatar shop, with no physical
+display canvas or camera stream. Start the cat with `--display`.
 The UI sprite sheet `CatUIFree/free.png` also supplies browser button artwork.
 
 ## Preview without hardware
@@ -64,3 +65,7 @@ python -m unittest discover -s tests -p 'test_display_overlays.py'
 The default loader supports additional original 32px/64px horizontal sheets named
 Dance, Excited, Waiting, Licking, Chilling, Box1 and Box2 if supplied later. They are
 not bundled or required. Inspect any new sheet before mapping its frames.
+
+The integrated dashboard supports purchased idle/approach avatar pairs. See
+[the inspected asset manifest and fallback rules](XP_AVATARS.md). Standalone
+preview XP/level keys remain demonstration overlays, not wallet or level features.

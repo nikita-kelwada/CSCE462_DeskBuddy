@@ -6,12 +6,25 @@ import pygame
 from .sprite_animation import AnimationClip, SpriteSheet, pixel_scale
 
 from .paths import CATS
+from .avatars import avatar_for
 
 DEFAULT_ROOT = CATS
 DEFAULT_FPS = {'idle':8, 'box':6, 'sleeping':3, 'sitting':1, 'approach':10,
                'dance':8, 'excited':8, 'waiting':6, 'licking':6,
                'chilling':3, 'box1':6, 'box2':6}
 OPTIONAL_CLIPS = ('dance','excited','waiting','licking','chilling','box1','box2')
+
+
+def load_avatar_animations(avatar_id, *, idle_fps=8, movement_fps=10):
+    """Only replace idle and approach; all remaining states retain the base pack."""
+    avatar = avatar_for(avatar_id)
+    clips = {}
+    for kind, name, frames, rate in (('idle','idle',avatar.idle_frames,idle_fps),
+                                      ('movement','approach',avatar.movement_frames,movement_fps)):
+        sheet = SpriteSheet(avatar.path(kind), (frames*32,32))
+        clips[name] = AnimationClip(tuple(pixel_scale(frame,factor=2)
+                                         for frame in sheet.horizontal_strip((32,32),frames)),rate)
+    return clips
 
 # Rectangles are (x, y, width, height) in ORIGINAL PNG pixels. This is a per-region
 # map, not a blanket tile grid over the mixed Pochi sheet. Keep sleeping Z marks.

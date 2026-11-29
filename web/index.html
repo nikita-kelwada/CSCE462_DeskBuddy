@@ -20,12 +20,14 @@
     <button data-view="desk" aria-pressed="true"><span class="tab-icon" aria-hidden="true">01</span>Focus</button>
     <button data-view="robot" aria-pressed="false"><span class="tab-icon" aria-hidden="true">02</span>Robot</button>
     <button data-view="settings" aria-pressed="false"><span class="tab-icon" aria-hidden="true">03</span>Settings</button>
+    <button data-view="shop" aria-pressed="false"><span class="tab-icon" aria-hidden="true">04</span>Shop</button>
     <span id="date" class="nav-date"></span>
   </nav>
   <main>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
     <section class="view" id="desk-view" aria-label="Focus">
       <div class="page-heading"><div><h1>Focus sessions</h1></div><div class="today-stats"><div><strong id="focus-total">0</strong><span>focus minutes today</span></div><div><strong id="session-total">0</strong><span>sessions today</span></div></div></div>
+      <section class="panel companion-summary" aria-label="Your companion"><div id="companion-preview"></div><div class="companion-details"><small>YOUR COMPANION</small><strong id="companion-name">Mochi</strong></div><div class="xp-balance"><strong id="companion-xp" aria-live="polite">0 XP</strong><small>available</small></div><button class="small-button" id="open-shop">Avatar shop</button></section>
       <div class="desk-grid">
         <section class="panel focus-panel" id="focus">
           <div class="panel-title"><h2>Focus timer</h2><button class="quiet-button" id="timer-settings-open" type="button" aria-haspopup="dialog">Timer settings</button></div><p class="tiny-label timer-phase" id="timer-state">READY</p>
@@ -67,6 +69,13 @@
         </section>
       </div>
       <section class="panel events-panel" id="events"><div class="panel-title"><h2>Robot activity</h2><span class="tiny-label">THIS CONNECTION</span></div><div id="event-list"></div></section>
+    </section>
+
+    <section class="view" id="shop-view" aria-label="Avatar shop" hidden>
+      <div class="page-heading"><div><p class="eyebrow">YOUR COMPANION</p><h1>Avatar shop</h1></div><div class="xp-balance"><strong id="shop-xp" aria-live="polite">0 XP</strong><small>available</small></div></div>
+      <p class="help shop-intro">Each new cat costs 25 XP. Owned cats are yours to keep and switch between freely.</p>
+      <div id="avatar-grid" class="avatar-grid"></div>
+      <p class="help shop-rules">Earn 1 XP per completed focus minute, 10 XP per task, and 5 XP per completed break. Ending a focus session early costs 5 XP. Pausing is free.</p>
     </section>
 
     <section class="view" id="settings-view" aria-label="Settings" hidden>

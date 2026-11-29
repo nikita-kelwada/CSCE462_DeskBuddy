@@ -288,7 +288,7 @@ class BehaviorTests(unittest.TestCase):
 
 @unittest.skipIf(pygame is None,'Pygame is optional for core robot tests')
 class DisplayContractTests(unittest.TestCase):
-    def test_existing_task_api_signals_character_without_adding_gameplay(self):
+    def test_task_api_shows_actual_first_completion_reward_only(self):
         from unittest.mock import Mock
         from deskbuddy.config import Config
         from deskbuddy.web_app import Dashboard
@@ -299,9 +299,9 @@ class DisplayContractTests(unittest.TestCase):
             dashboard.command('/api/tasks',{'title':'Finish the report'})
             task_id = dashboard.snapshot()['tasks'][0]['id']
             dashboard.command('/api/tasks',{'action':'toggle','id':task_id})
-            display.character.completion.assert_called_once_with('task')
+            display.character.completion.assert_called_once_with('task',xp=10)
             dashboard.command('/api/tasks',{'action':'toggle','id':task_id})
-            display.character.completion.assert_called_once_with('task')
+            display.character.completion.assert_called_once_with('task',xp=10)
         finally:dashboard.close()
 
     def test_idle_display_has_only_the_cat_no_legacy_labels(self):

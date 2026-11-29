@@ -18,6 +18,8 @@ import time
 from urllib.parse import urlsplit
 
 from .behaviors import State
+from .avatars import AVATARS, avatar_for
+from .rewards import Rewards
 from .config import load_config
 from .main import Application
 
@@ -50,6 +52,7 @@ class Dashboard:
             CREATE TABLE IF NOT EXISTS runtime (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS phone_sessions (token TEXT PRIMARY KEY, until REAL NOT NULL);
         ''')
+        self.rewards = Rewards(self.db)
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
                 setattr(config, key, value)
@@ -85,6 +88,7 @@ class Dashboard:
             elif key == 'follow_enabled':
                 self.app.follow = bool(value)
         self.thread = threading.Thread(target=self._run, name='dashboard-control', daemon=True)
+        self.app.companion.avatar_id = self.rewards.snapshot()["equipped"]
         self._restore_session()
 
     def _restore_session(self):
@@ -114,6 +118,9 @@ class Dashboard:
                     raise ValueError('Invalid saved cycle lengths')
                 self.app.companion.cycle_focus_seconds = focus_length
                 self.app.companion.cycle_break_seconds = break_length
+            reward_id = saved.get('reward_id')
+            if isinstance(reward_id,str) and len(reward_id) == 32 and all(ch in '0123456789abcdef' for ch in reward_id):
+                self.app.companion.reward_phase_id = reward_id
             self.app.companion.sounds.clear()  # restored timers wait quietly for explicit resume
             self.session_seconds = planned
             self.session_task = str(saved.get('title', 'Open focus'))[:200]
@@ -123,6 +130,8 @@ class Dashboard:
             self.app.notify('focus', 'Previous timer recovered paused. Resume when you’re ready; no downtime was counted.')
         except (ValueError, KeyError, TypeError):
             logging.warning('Discarding an invalid saved timer')
+            self.app.companion.reward_phase_id = None
+            self.app.companion.reward_events.clear()
             self.app.companion.transition(State.IDLE, time.monotonic())
             self.db.execute('DELETE FROM runtime')
             self.db.commit()
@@ -139,11 +148,28 @@ class Dashboard:
                        'total': c.cycle_break_seconds if between_rounds else c.timer.total_seconds, 'planned': self.session_seconds,
                        'title': self.session_task, 'active_task': self.active_task,
                        'cycle': c.cycle, 'cycles': c.cycles,
-                       'focus_length': c.cycle_focus_seconds, 'break_length': c.cycle_break_seconds}
+                       'focus_length': c.cycle_focus_seconds, 'break_length': c.cycle_break_seconds,
+                       'reward_id': c.next_break_reward_id if c.state == State.CELEBRATION else c.reward_phase_id}
             self.db.execute('INSERT OR REPLACE INTO runtime VALUES(1,?)', (json.dumps(payload),))
         else:
             self.db.execute('DELETE FROM runtime')
         self.last_checkpoint = now
+
+    def _settle_rewards(self):
+        c = self.app.companion
+        if c.reward_events and not self.db.in_transaction:
+            self.db.execute('BEGIN')  # ledger + timer checkpoint commit together
+        while c.reward_events:
+            event = c.reward_events[0]
+            kind = event['kind']
+            amount = math.floor(event['seconds']/60) if kind == 'focus_complete' else 5 if kind == 'break_complete' else -5
+            change = self.rewards.award('phase:'+event['id'],amount,kind)
+            c.reward_events.popleft()
+            if change:
+                self.app.notify('reward', f'{change:+d} XP · {kind.replace("_", " ")}')
+                character = getattr(self.app.display,'character',None)
+                if change > 0 and hasattr(character,'earned_xp'):
+                    character.earned_xp(change)
 
     def revoke_drive(self):
         """Invalidate the phone's manual-drive lease. Only stops the wheels if someone is actually
@@ -243,6 +269,7 @@ class Dashboard:
                     if self.app.companion.sessions > before:
                         self.db.execute('INSERT INTO sessions(finished_at, seconds, task_title) VALUES(?,?,?)',
                                         (datetime.now(timezone.utc).isoformat(), self.session_seconds, self.session_task))
+                    self._settle_rewards()
                     if now - self.last_checkpoint >= 1 or phase != self.app.companion.state:
                         self._checkpoint(now)
                     self.db.commit()
@@ -275,6 +302,7 @@ class Dashboard:
                                 'error':self.display_error, 'mirror':a.config.mirror,
                                 'rotate_180':a.config.rotate_180,
                                 'animation':getattr(getattr(getattr(a.display, 'character', None), 'behavior', None), 'animation_name', None)},
+                    'rewards': self.rewards.snapshot(),
                     'drive_epoch': self.drive_epoch,
                     'error': self.error, 'state': a.companion.state.value,
                     # a break waiting for its tap shows its full length (timer not running yet)
@@ -428,6 +456,16 @@ class Dashboard:
                     self.db.commit()
                 else:
                     raise ValueError('Unknown coaching action.')
+            elif path == '/api/avatars':
+                action = data.get('action')
+                avatar_id = data.get('avatar')
+                if action == 'buy':
+                    self.rewards.buy(avatar_id)
+                elif action == 'equip':
+                    self.rewards.equip(avatar_id)
+                    a.companion.avatar_id = avatar_id
+                else:
+                    raise ValueError('Unknown avatar action.')
             elif path == '/api/tasks':
                 action = data.get('action', 'add')
                 if action == 'add':
@@ -435,7 +473,7 @@ class Dashboard:
                     project = str(data.get('project', 'Personal')).strip() or 'Personal'
                     if not title or len(title) > 200 or len(project) > 60:
                         raise ValueError('Use a task title of 1–200 characters and a project of up to 60.')
-                    self.db.execute('INSERT INTO tasks(title,project) VALUES(?,?)', (title, project))
+                    self.db.execute('INSERT INTO tasks(title,project,reward_id) VALUES(?,?,lower(hex(randomblob(16))))', (title, project))
                 else:
                     task_id = data.get('id')
                     row = self.db.execute('SELECT title,done FROM tasks WHERE id=?', (task_id,)).fetchone()
@@ -443,9 +481,14 @@ class Dashboard:
                         raise ValueError('Task does not exist.')
                     if action == 'toggle':
                         self.db.execute('UPDATE tasks SET done=1-done WHERE id=?', (task_id,))
-                        character = getattr(a.display, 'character', None)
-                        if not row[1] and hasattr(character, 'completion'):
-                            character.completion('task')
+                        if not row[1]:
+                            # Opaque identity survives toggles and cannot collide when a deleted numeric ID is reused.
+                            self.db.execute('UPDATE tasks SET reward_id=lower(hex(randomblob(16))) WHERE id=? AND reward_id IS NULL',(task_id,))
+                            reward_id = self.db.execute('SELECT reward_id FROM tasks WHERE id=?',(task_id,)).fetchone()[0]
+                            change = self.rewards.award('task:'+reward_id,10,'Task completed')
+                            character = getattr(a.display, 'character', None)
+                            if change and hasattr(character, 'completion'):
+                                character.completion('task',xp=change)
                     elif action == 'delete':
                         self.db.execute('DELETE FROM tasks WHERE id=?', (task_id,))
                         if self.active_task == task_id:
@@ -591,6 +634,7 @@ class Dashboard:
             else:
                 raise ValueError('Unknown API endpoint.')
             if path != '/api/drive':
+                self._settle_rewards()
                 self._checkpoint(now)
                 self.db.commit()
             return self.snapshot()
@@ -613,6 +657,7 @@ class Dashboard:
             self.thread.join(timeout=3)
         try:
             with self.lock:
+                self._settle_rewards()
                 self._checkpoint(time.monotonic())
                 self.db.commit()
         finally:
@@ -744,6 +789,11 @@ class Handler(BaseHTTPRequestHandler):
                  '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
                  '/style.css': ('style.css', 'text/css; charset=utf-8')}
         files['/fonts/PixelifySans.ttf'] = ('fonts/PixelifySans.ttf','font/ttf')
+        if path.startswith('/avatars/'):
+            parts = path.split('/')
+            if len(parts) == 4 and parts[2] in AVATARS and parts[3] == 'idle.png':
+                return self.send(200, avatar_for(parts[2]).path('idle').read_bytes(), 'image/png')
+            return self.send(404, {'error':'Unknown avatar preview.'})
         if path == '/cat-logo.png':
             return self.send(200,(ROOT/'assets/cats'/'MochiFree'/'Idle.png').read_bytes(),'image/png')
         if path == '/ui-atlas.png':

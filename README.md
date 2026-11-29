@@ -44,6 +44,7 @@ The root launch scripts remain stable; implementation code lives in `deskbuddy/`
 - **Robot:** hold-to-drive, person/sensor status, **Follow person** (shown as
   **● Follow person: ON** in green when on), **Face person**, and emergency stop.
   A **🚶 Moving** tag appears in the header while the wheels turn.
+- **Shop:** spend XP on permanent cat avatars and freely equip owned cats.
 - **Settings:** sound, optional phone-use reminders, face visibility reminders and automatic facing.
 
 Timer settings supports focus/break lengths in minutes or seconds and either a
@@ -53,11 +54,15 @@ Time goals round up to whole cycles; pauses and celebrations add time.
 Settings changes affect the next plan. Interrupted timers recover paused, with
 the original cycle lengths and progress.
 
-The screen displays the original Mochi idle/box sprites, Pochi sleeping sprites,
+The default screen displays the original Mochi idle/box sprites, Pochi sleeping sprites,
 and a Siamese jump loop while approaching a person. Focus shows a turning-page
 book and a larger countdown. The cat is horizontally centered by its visible
 artwork. The physical screen faces the user directly; no reflector is used.
 Start the separate screen with `--display`; display setup is not exposed in the web UI.
+
+Study and task rewards now earn spendable XP; every additional cat costs 25 XP.
+The companion card shows the current cat and wallet. See [XP and avatars](docs/XP_AVATARS.md)
+for reward rules, asset mapping, database migration and Pi verification.
 
 Tasks, preferences, sessions and timer checkpoints use SQLite at
 `data/productivity.sqlite3`. This directory and local databases are ignored by Git.
@@ -254,7 +259,7 @@ uses simulated wheels.
 |---|---|
 | `web_app.py`, `main.py`, `sprite_demo.py` | Stable launch commands |
 | `deskbuddy/` | Controller, hardware adapters, study behavior, display, audio and web API |
-| `assets/cats/` | Sprite sheets used by the cat and browser UI |
+| `assets/cats/` | Active base sprites, purchasable avatar pairs and browser UI artwork |
 | `assets/models/` | One shared copy of each vision model |
 | `web/` | Browser HTML, CSS, JavaScript and licensed local font |
 | `config.deskbuddy.json` | Current robot configuration |

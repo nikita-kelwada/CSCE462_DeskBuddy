@@ -14,6 +14,8 @@ Use cases (One Pager):
 """
 from enum import Enum
 import logging
+import uuid
+from collections import deque
 from .timer import Countdown
 
 log = logging.getLogger(__name__)
@@ -36,6 +38,10 @@ class Companion:
 
     def __init__(self, config, now):
         self.config = config
+        self.avatar_id = "mochi"
+        self.reward_phase_id = None
+        self.next_break_reward_id = None
+        self.reward_events = deque()
         self.state = State.SLEEPING
         self.entered = self.last_activity = now
         self.person_present = False
@@ -71,6 +77,12 @@ class Companion:
             return
         log.info('State %s -> %s', self.state.value, state.value)
         previous = self.state
+        if previous == State.FOCUS and self.reward_phase_id:
+            self._reward_event('focus_abandon')
+        self.reward_phase_id = None
+        if state in (State.FOCUS, State.BREAK):
+            self.reward_phase_id = (self.next_break_reward_id if state == State.BREAK else None) or uuid.uuid4().hex
+        self.next_break_reward_id = None
         self.state, self.entered = state, now
         if state != State.WAITING:   # waiting is not activity: keep counting toward sleep
             self.last_activity = now
@@ -107,6 +119,13 @@ class Companion:
                  State.CELEBRATION: 'celebration'}.get(state)
         if sound:
             self.sounds.append(sound)
+
+    def _reward_event(self, kind):
+        if self.reward_phase_id:
+            self.reward_events.append({'id':self.reward_phase_id,'kind':kind,
+                                       'seconds':self.timer.total_seconds})
+            if kind != 'break_complete':
+                self.reward_phase_id = None
 
     def react(self, kind, now, seconds=None):
         self.reaction = kind
@@ -203,13 +222,17 @@ class Companion:
         if self.state == State.GREETING and now - self.entered >= self.config.greeting_seconds:
             self.transition(State.IDLE, now)
         elif self.state == State.FOCUS and self.timer.expired(now):
+            self._reward_event('focus_complete')
             self.sessions += 1
             self.transition(State.CELEBRATION, now)
             self.celebrate_then_break = True
+            self.next_break_reward_id = uuid.uuid4().hex
         elif self.state == State.CELEBRATION and now - self.entered >= self.config.celebration_seconds:
             self._break_after_focus = self.celebrate_then_break
             self.transition(State.BREAK if self.celebrate_then_break else State.IDLE, now)
         elif self.state == State.BREAK and self.timer.expired(now):
+            if not self.focus_pending:
+                self._reward_event("break_complete")
             if 0 < self.cycle < self.cycles:
                 if not self.focus_pending:            # next round waits for a tap
                     self.focus_pending = True

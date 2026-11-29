@@ -79,6 +79,37 @@ try{
   await evaluate('document.fonts.ready.then(()=>true)');
   assert.ok(await evaluate("document.fonts.check('16px Pixelify')"),'Pixel heading font loads locally');
   assert.equal(await evaluate("document.querySelectorAll('canvas,video,img').length"),0,'No LED animation or camera preview in the web app');
+  await view('shop');
+  assert.equal(await evaluate("document.querySelectorAll('.avatar-card').length"),12,'Every inspected cat is listed');
+  assert.equal(await evaluate("document.querySelector('[data-avatar=mochi] .avatar-price').textContent"),'Free','Default cat is free');
+  if(initial.rewards.balance<25)assert.ok(await evaluate("Array.from(document.querySelectorAll('[data-avatar-action=buy]')).every(b=>b.disabled)"),'Unfunded purchases are disabled');
+  for(const avatar of initial.rewards.avatars){
+    assert.equal((await fetch(new URL(avatar.preview,base))).status,200,`${avatar.name} original preview loads`);
+  }
+  // Earn currency through real task completions; no test-only XP endpoint exists.
+  let wallet=initial.rewards;
+  while(wallet.balance<25){
+    let next=await api('/api/tasks',{title:`Shop QA ${Date.now()}`});
+    const task=next.tasks[0];
+    next=await api('/api/tasks',{action:'toggle',id:task.id});
+    assert.equal(next.rewards.balance,wallet.balance+10,'First task completion earns ten XP');
+    await api('/api/tasks',{action:'toggle',id:task.id});
+    next=await api('/api/tasks',{action:'toggle',id:task.id});
+    assert.equal(next.rewards.balance,wallet.balance+10,'Re-toggling does not farm XP');
+    await api('/api/tasks',{action:'delete',id:task.id});wallet=next.rewards;
+  }
+  await until(`state.rewards.balance===${wallet.balance}`,'XP balance updates');
+  const newCat=wallet.avatars.find(a=>!a.owned);
+  assert.ok(newCat,'Use a QA database with an unowned cat');
+  await evaluate(`document.querySelector('[data-avatar="${newCat.id}"] [data-avatar-action=buy]').click()`);
+  await until(`state.rewards.avatars.find(a=>a.id==='${newCat.id}').owned`,'Cat purchased');
+  assert.equal(await evaluate('state.rewards.balance'),wallet.balance-25,'Purchase deducts exactly 25 XP');
+  await evaluate(`document.querySelector('[data-avatar="${newCat.id}"] [data-avatar-action=equip]').click()`);
+  await until(`state.rewards.equipped==='${newCat.id}'`,'Owned avatar equipped');
+  assert.equal(await evaluate("document.getElementById('companion-name').textContent"),newCat.name,'Desk companion follows equipment');
+  await shot('shop-desktop.png');
+  await cdp('Page.reload');await until(`state?.rewards.equipped==='${newCat.id}'`,'Equipment survives page reload');
+  await api('/api/avatars',{action:'equip',avatar:initial.rewards.equipped});
   await view('settings');
   const phoneBefore=initial.phone_coach;
   if(phoneBefore.allow_approach)await api('/api/phone-coach',{action:'approach'});
@@ -166,11 +197,15 @@ try{
   await evaluate("document.getElementById('timer-main').click()");
   await until("state.state==='focus'",'Short focus starts');
   await until(`state.state==='celebration'&&state.today.sessions===${sessionsBefore+1}`,'Focus finishes and celebrates');
-  await until("state.state==='break'",'Celebration starts first break');
-  await until("state.state==='focus'&&state.cycle===2",'Second focus starts automatically after break');
+  await until("state.break_pending",'Celebration waits for first break');
+  await api('/api/robot',{action:'acknowledge'});
+  await until("state.focus_pending",'Break waits for second focus');
+  await api('/api/robot',{action:'acknowledge'});
+  await until("state.state==='focus'&&state.cycle===2",'Second focus starts after acknowledgement');
   assert.ok(await evaluate("document.getElementById('study-progress').textContent.includes('Cycle 2 of 2')"),'Cycle progress shown');
   await until(`state.state==='celebration'&&state.today.sessions===${sessionsBefore+2}`,'Second focus recorded exactly once');
-  await until("state.state==='break'&&state.cycle===2",'Second break starts');
+  await until("state.break_pending&&state.cycle===2",'Second break waits for acknowledgement');
+  await api('/api/robot',{action:'acknowledge'});
   await until("state.state==='idle'",'Two-cycle plan finishes',12000);
   assert.equal(await evaluate('state.today.sessions'),sessionsBefore+2,'Plan records exactly two focus sessions');
   assert.ok(await evaluate('state.display.animation'),'Real LED sprite is rendered during timer cycle');
@@ -203,10 +238,20 @@ try{
   await api('/api/robot',{action:'edge'});await delay(800);assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.inhibited,'Clearing cliff stays latched');
   await evaluate("document.querySelector('[data-robot=reset]').click()");await until('!state.robot.inhibited','Manual reset after clearing');
   await shot('robot-desktop.png');
+  // The partner's follow fix must survive Shop navigation and equipment changes.
+  await api('/api/robot',{action:'follow'});
+  await until('state.robot.follow','Follow enabled for navigation check');
+  await view('shop');await delay(250);
+  assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.follow,'Opening Shop preserves Follow');
+  const afterEquip=await api('/api/avatars',{action:'equip',avatar:initial.rewards.equipped});
+  assert.ok(afterEquip.robot.follow,'Equipping a cat preserves Follow');
+  await view('settings');await delay(250);
+  assert.ok((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.follow,'Changing tabs preserves Follow');
+  await api('/api/robot',{action:'follow'});
   // Every view fits small screens; the Stop button stays reachable.
   for(const width of [320,390,768]){
     await cdp('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
-    for(const name of ['desk','robot','settings']){
+    for(const name of ['desk','robot','settings','shop']){
       await view(name);
       assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`${name} fits ${width}px`);
       assert.ok(await evaluate("(()=>{const r=document.querySelector('.header-stop').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&r.height>=36})()"),'Stop remains visible');
@@ -228,10 +273,10 @@ try{
   await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38});await delay(200);
   assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Desk arrow keys cannot drive hidden robot controls');
   await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38});
-  await shot('desk-mobile.png');await view('robot');await shot('robot-mobile.png');await view('settings');await shot('settings-mobile.png');
+  await shot('desk-mobile.png');await view('robot');await shot('robot-mobile.png');await view('settings');await shot('settings-mobile.png');await view('shop');await shot('shop-mobile.png');
   assert.deepEqual(errors,[],'No browser runtime errors');
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/api/camera'))"),false,'No camera images requested');
-  console.log('Browser checks passed: optional phone reminder, approach toggle, pause/snooze/off, task add/edit/select/complete, typed minute/second lengths, short focus/break completion, pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera/pet preview, 320/390/768px layouts, zero JS errors.');
+  console.log('Browser checks passed: XP task rewards/anti-farming, avatar purchase/equip/previews/reload, optional phone reminder, approach toggle, pause/snooze/off, task add/edit/select/complete, typed minute/second lengths, short focus/break completion, pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera stream or physical-display preview, 320/390/768px layouts, zero JS errors.');
   console.log(`Screenshots: ${profile}`);
 }catch(error){
   if(socket?.readyState===WebSocket.OPEN){try{await shot('failure.png');console.error('Diagnostics:',await evaluate("({notice:document.getElementById('notice').textContent,connection:document.getElementById('connection').textContent,view:document.body.dataset.view,viewport:[innerWidth,innerHeight]})"));console.error('Screenshot:',join(profile,'failure.png'));}catch{}}

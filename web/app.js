@@ -2,6 +2,7 @@
 let timerSettingsDirty=false;
 const $ = id => document.getElementById(id);
 let state=null,receivedAt=0,busy=false,selectedMode='focus',connected=false,currentView='desk';
+let rewardSignature='';
 let taskSignature='',historySignature='',eventSignature='',lastEventId=null,audioContext=null,noticeTimer;
 async function timedFetch(url,options={},milliseconds=5000){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),milliseconds);
@@ -55,6 +56,7 @@ function accept(next){
   $('face-me').disabled=r.inhibited||!!next.error;
   if(driving&&(r.inhibited||next.drive_epoch!==driveLeaseEpoch))endDrive();
   renderSensors('cliff-sensors',r.edges,'edge');
+  const rewards=JSON.stringify(next.rewards);if(rewards!==rewardSignature){rewardSignature=rewards;renderRewards();}
   $('focus-total').textContent=Math.round(next.today.seconds/60);$('session-total').textContent=next.today.sessions;$('task-total').textContent=next.today.completed_tasks;
   const selected=next.tasks.find(t=>t.id===next.active_task);
   $('working-task').textContent=selected?selected.title:'Open focus';
@@ -104,6 +106,41 @@ function accept(next){
 }
 function element(tag,text,className){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e;}
 function empty(title,copy){const e=element('div','','empty');e.append(element('strong',title),document.createTextNode(copy));return e;}
+function avatarPreview(avatar){
+  const preview=element('span','','avatar-preview');
+  preview.setAttribute('role','img');preview.setAttribute('aria-label',`${avatar.name} cat idle animation`);
+  preview.style.backgroundImage=`url("${avatar.preview}")`;
+  preview.style.setProperty('--sprite-width',`${avatar.frames*64}px`);
+  preview.style.setProperty('--sprite-end',`${-avatar.frames*64}px`);
+  preview.style.setProperty('--sprite-frames',avatar.frames);
+  preview.style.setProperty('--sprite-duration',`${avatar.frames/8}s`);
+  return preview;
+}
+function renderRewards(){
+  const rewards=state.rewards, equipped=rewards.avatars.find(a=>a.equipped);
+  $('companion-xp').textContent=$('shop-xp').textContent=`${rewards.balance} XP`;
+  $('companion-name').textContent=equipped.name;
+  $('companion-preview').replaceChildren(avatarPreview(equipped));
+  const grid=$('avatar-grid');grid.replaceChildren();
+  for(const avatar of rewards.avatars){
+    const card=element('article','',`panel avatar-card${avatar.equipped?' equipped':''}`);
+    card.dataset.avatar=avatar.id;
+    card.append(avatarPreview(avatar),element('h2',avatar.name),element('p',avatar.owned?(avatar.price?'Owned':'Free'):'25 XP','avatar-price'));
+    if(avatar.equipped){
+      card.append(element('span','Equipped','count-pill equipped-label'));
+    }else{
+      const button=element('button',avatar.owned?'Equip':'Buy · 25 XP','small-button');
+      button.type='button';button.dataset.avatarAction=avatar.owned?'equip':'buy';
+      button.disabled=!avatar.owned&&rewards.balance<avatar.price;
+      button.setAttribute('aria-label',`${avatar.owned?'Equip':'Buy'} ${avatar.name}`);
+      button.addEventListener('click',()=>command('avatars',{action:avatar.owned?'equip':'buy',avatar:avatar.id}));
+      card.append(button);
+      if(!avatar.owned&&button.disabled)card.append(element('small',`${avatar.price-rewards.balance} more XP needed`,'avatar-needed'));
+    }
+    grid.append(card);
+  }
+}
+$('open-shop').addEventListener('click',()=>setView('shop'));
 function renderTasks(){
   const list=$('task-list');list.replaceChildren();const done=state.tasks.filter(t=>t.done).length,total=state.tasks.length;
   $('task-count').textContent=`${total-done} left`;$('task-progress-text').textContent=`${done} of ${total} complete`;
@@ -282,10 +319,10 @@ window.addEventListener('offline',()=>connectionStatus(false,'Disconnected'));
 window.addEventListener('resize',endDrive);
 
 function setView(view){
-  if(!['desk','robot','settings'].includes(view))return;
+  if(!['desk','robot','settings','shop'].includes(view))return;
   endDrive();   // stops hand-driving if a drive button was held; switching tabs changes nothing else
   currentView=view;document.body.dataset.view=view;
-  for(const name of ['desk','robot','settings'])$(`${name}-view`).hidden=name!==view;
+  for(const name of ['desk','robot','settings','shop'])$(`${name}-view`).hidden=name!==view;
   for(const b of document.querySelectorAll('.view-tabs [data-view]'))b.setAttribute('aria-pressed',String(b.dataset.view===view));
   window.scrollTo({top:0,behavior:'instant'});
 }

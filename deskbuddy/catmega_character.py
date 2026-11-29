@@ -1,7 +1,8 @@
 """Adapter for the existing HDMI display; the web UI never renders these frames."""
 from pathlib import Path
 
-from .catmega_assets import load_catmega_assets
+from .catmega_assets import load_catmega_assets, load_avatar_animations
+from .avatars import DEFAULT_AVATAR
 from .cat_effects import CatEffects
 from .pet_animation import PetAnimationBehavior
 from .display_overlays import DisplayNotifications, OverlayRenderer
@@ -21,6 +22,25 @@ class CatMegaCharacter:
         self.overlay_renderer = OverlayRenderer()
         self.effects = CatEffects()
         self.task_xp, self.habit_xp = config.task_xp, config.habit_xp
+        self.avatar_id = DEFAULT_AVATAR
+        self.avatar_clips = {DEFAULT_AVATAR: {name:clip for name,clip in self.assets.animations.items()
+                                            if name in ('idle','approach')}}
+
+    def equip_avatar(self, avatar_id):
+        """Called on the display thread; keep behavior state and unaffected clips intact."""
+        if avatar_id == self.avatar_id:
+            return
+        if avatar_id not in self.avatar_clips:
+            self.avatar_clips[avatar_id] = load_avatar_animations(
+                avatar_id, idle_fps=self.assets.animations['idle'].fps,
+                movement_fps=self.assets.animations.get('approach',self.assets.animations['idle']).fps)
+        clips = self.avatar_clips[avatar_id]
+        self.assets.animations.update(clips)
+        manager = self.behavior.manager
+        manager.animations.update(clips)
+        if manager.name in clips:
+            manager.play(manager.name,restart=True)
+        self.avatar_id = avatar_id
 
     def earned_xp(self, amount, *, now=None):
         self.notifications.earned_xp(amount,now=now)
@@ -48,6 +68,7 @@ class CatMegaCharacter:
             self.level_up(new_level,now=now)
 
     def draw(self, pygame, surface, companion, now):
+        self.equip_avatar(companion.avatar_id)
         dt = 0 if self.previous_time is None else max(0, now-self.previous_time)
         self.previous_time = now
         state = companion.state.value

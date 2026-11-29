@@ -14,6 +14,8 @@ Implemented and covered by automated checks:
 - Manual drive leases, stale-command protection, phone pairing and persistent paired sessions.
 - Directional cliff protection for the current robot, emergency stop and fault handling.
 - Following, bounded facing, approach animation and break/session reactions.
+- Spendable XP, idempotent focus/break/task rewards, abandonment penalties and permanent avatar unlocks.
+- Responsive Shop and live avatar idle/approach selection; existing states retain fallback clips.
 - A single controller owning hardware, local web API, cat display and sound.
 - Read-only preflight and separately runnable component/hardware diagnostics.
 
@@ -38,3 +40,9 @@ through existing safety controls. This is phone presence detection, not proof of
 inattention or unproductive work. Mounted-camera accuracy, calculator/notebook
 confusion, Pi throughput and physical stopping margins still need testing; see
 [the validation checklist](PHONE_COACH.md).
+
+## XP and avatars
+
+See [XP and avatars](XP_AVATARS.md) for the twelve-cat catalog, original asset
+manifest, ledger/migration details and Raspberry Pi verification. Existing users
+start with 0 XP and free Mochi; all eleven additional avatars cost 25 XP each.
