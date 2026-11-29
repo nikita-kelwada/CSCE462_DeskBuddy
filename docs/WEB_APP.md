@@ -13,7 +13,7 @@ Open http://localhost:8000. The app has three views:
 - **Robot:** explicit safety reset, hold-to-drive at one fixed speed, following/facing,
   person-detection status, cliff/IR/range readings, events, and mock fault inputs.
 - **Settings:** robot volume/mute/test beep, optional browser chimes, presence
-  reminders and automatic facing.
+  reminders, optional phone-use reminders and automatic facing.
 
 The visual system uses cream/peach/sage colours, square pixel-edged controls and
 original paw/play/pause UI assets from `assets/cats/CatUIFree/free.png`. Headings
@@ -125,3 +125,11 @@ Browser verification requires Node 22+ and Chrome. For automated LED/audio tests
 without opening physical windows/devices, start the simulated server with
 `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`. Those checks do not validate a real
 Pi display, audible output, GPIO wiring or stopping distance.
+
+## Optional phone-use reminders
+
+In Settings, enable **Phone-use reminders**. **Approach on check-in** is a separate
+opt-in. Both settings persist in SQLite. Snooze pauses the feature for five minutes;
+a double tap during focus also snoozes it. Phone reminders suspend the legacy
+face visibility reminders to avoid treating looking down as distraction.
+See [behavior, limitations and the camera-only test](PHONE_COACH.md).

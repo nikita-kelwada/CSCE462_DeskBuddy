@@ -322,7 +322,7 @@ class PiCamera:
 
 
 class NanoDetPerson:
-    """NanoDet-Plus-m 416x416 (OpenCV Zoo, Apache-2.0) through cv2.dnn, COCO class 0 = person only.
+    """NanoDet-Plus-m 416x416 (OpenCV Zoo, Apache-2.0) through cv2.dnn, COCO classes 0 (person) and 67 (cell phone).
 
     detect(frame) -> list of (x, y, w, h, score) in frame pixels, biggest-first. About 0.35 s per
     frame on a warm Pi 4 (the model input is fixed at 416x416, so it can't be shrunk)."""
@@ -334,6 +334,8 @@ class NanoDetPerson:
         self.cv2, self.np = cv2, np
         self.net = cv2.dnn.readNet(str(path))
         self.threshold = threshold
+        self.phone_threshold = 0.55
+        self.phones = []
         self.mean = np.array([103.53, 116.28, 123.675], np.float32)
         self.std = np.array([57.375, 57.12, 58.395], np.float32)
         self.project = np.arange(self.REG_MAX + 1, dtype=np.float32)
@@ -352,26 +354,32 @@ class NanoDetPerson:
         canvas[:nh, :nw] = cv2.resize(frame, (nw, nh))
         self.net.setInput(cv2.dnn.blobFromImage((canvas - self.mean) / self.std))
         outs = self.net.forward(self.net.getUnconnectedOutLayersNames())
-        boxes, scores = [], []
-        for stride, cls, reg, anchors in zip(self.STRIDES, outs[::2], outs[1::2], self.anchors):
-            person = cls.reshape(-1, cls.shape[-1])[:, 0]
-            keep = person > self.threshold
-            if not keep.any():
-                continue
-            reg = reg.reshape(-1, 4, self.REG_MAX + 1)[keep]
-            e = np.exp(reg - reg.max(axis=2, keepdims=True))
-            d = (e / e.sum(axis=2, keepdims=True)) @ self.project * stride
-            a = anchors[keep]
-            x1, y1 = a[:, 0] - d[:, 0], a[:, 1] - d[:, 1]
-            boxes += np.column_stack((x1, y1, a[:, 0] + d[:, 2] - x1, a[:, 1] + d[:, 3] - y1)).tolist()
-            scores += person[keep].tolist()
-        if not boxes:
-            return []
-        found = []
-        for i in np.array(cv2.dnn.NMSBoxes(boxes, scores, self.threshold, 0.6)).ravel():
-            x, y, bw, bh = (max(0.0, v / scale) for v in boxes[i])
-            found.append((int(x), int(y), int(min(bw, w - x)), int(min(bh, h - y)), float(scores[i])))
-        return sorted(found, key=lambda b: b[2] * b[3], reverse=True)
+        found_by_class = {}
+        for class_id, threshold in ((0, self.threshold), (67, self.phone_threshold)):
+            boxes, scores = [], []
+            for stride, cls, reg, anchors in zip(self.STRIDES, outs[::2], outs[1::2], self.anchors):
+                confidence = cls.reshape(-1, cls.shape[-1])[:, class_id]
+                keep = confidence > threshold
+                if not keep.any():
+                    continue
+                selected = reg.reshape(-1, 4, self.REG_MAX + 1)[keep]
+                e = np.exp(selected - selected.max(axis=2, keepdims=True))
+                d = (e / e.sum(axis=2, keepdims=True)) @ self.project * stride
+                a = anchors[keep]
+                x1, y1 = a[:, 0] - d[:, 0], a[:, 1] - d[:, 1]
+                boxes += np.column_stack((x1, y1, a[:, 0] + d[:, 2] - x1, a[:, 1] + d[:, 3] - y1)).tolist()
+                scores += confidence[keep].tolist()
+            found = []
+            if boxes:
+                for i in np.array(cv2.dnn.NMSBoxes(boxes, scores, threshold, 0.6)).ravel():
+                    x, y, bw, bh = boxes[i]
+                    x2, y2 = min(w, (x+bw)/scale), min(h, (y+bh)/scale)
+                    x, y = max(0, x/scale), max(0, y/scale)
+                    if x2 > x and y2 > y:
+                        found.append((int(x), int(y), int(x2-x), int(y2-y), float(scores[i])))
+            found_by_class[class_id] = sorted(found, key=lambda b: b[2]*b[3], reverse=True)
+        self.phones = found_by_class[67]
+        return found_by_class[0]
 
 
 class PersonDetector:
@@ -385,6 +393,7 @@ class PersonDetector:
         self.retry = True                       # contrast-boosted second pass (only while still)
         self.yunet = None
         self.person = None
+        self.phone_visible, self.phone_confidence = None, 0.0
         self.face_seen = False                  # 'person' backend: a face was found in the last frame
         if config.vision_backend == 'person':
             path = Path(config.person_model)
@@ -392,6 +401,7 @@ class PersonDetector:
             if not path.is_file():
                 raise RuntimeError(f'Person model {path} not found')
             self.person = NanoDetPerson(path, config.person_score)
+            self.person.phone_threshold = config.phone_score
         model = Path(config.yunet_model)
         model = model if model.is_absolute() else ROOT / model
         if model.is_file() and hasattr(cv2, 'FaceDetectorYN'):
@@ -425,6 +435,17 @@ class PersonDetector:
                     return cascade
         return None
 
+    @staticmethod
+    def associate_phone(people, phones):
+        """Only assess a single person; phone center must fall near their body box."""
+        if len(people) != 1:
+            return None, 0.0
+        x, y, w, h = people[0][:4]
+        associated = [b[4] for b in phones
+                      if x-.15*w <= b[0]+b[2]/2 <= x+1.15*w
+                      and y-.05*h <= b[1]+b[3]/2 <= y+1.1*h]
+        return bool(associated), max(associated, default=0.0)
+
     def boost(self, frame):
         cv2 = self.cv2
         l, a, b = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2LAB))
@@ -433,6 +454,7 @@ class PersonDetector:
     def detect(self, frame):
         """(x, y, w, h, kind) of the biggest person, kind in person/face/side/body; or None."""
         cv2 = self.cv2
+        self.phone_visible, self.phone_confidence = None, 0.0
         if self.person is not None:
             face = None
             if self.yunet is not None:
@@ -446,6 +468,7 @@ class PersonDetector:
                     face = int(x), int(y), int(fw), int(fh), 'face'
             self.face_seen = face is not None
             people = self.person.detect(frame)
+            self.phone_visible, self.phone_confidence = self.associate_phone(people, self.person.phones)
             if people:
                 return (*people[0][:4], 'person')
             return face
@@ -549,7 +572,9 @@ class YuNetTracker:
                     if hit:
                         x, _, w, _, kind = hit
                         person = Person(True, max(-1.0, min(1.0, 2 * (x + w / 2) / width - 1)), started, True,
-                                        face, w / width, kind, raw is not None)
+                                        face, w / width, kind, raw is not None,
+                                        detector.phone_visible if raw is not None else None,
+                                        detector.phone_confidence if raw is not None else 0.0)
                     else:
                         person = Person(False, 0.0, started, True, face)
                     with self.lock:

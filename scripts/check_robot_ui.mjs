@@ -79,6 +79,35 @@ try{
   await evaluate('document.fonts.ready.then(()=>true)');
   assert.ok(await evaluate("document.fonts.check('16px Pixelify')"),'Pixel heading font loads locally');
   assert.equal(await evaluate("document.querySelectorAll('canvas,video,img').length"),0,'No LED animation or camera preview in the web app');
+  await view('settings');
+  const phoneBefore=initial.phone_coach;
+  if(phoneBefore.allow_approach)await api('/api/phone-coach',{action:'approach'});
+  if(!phoneBefore.enabled){
+    await evaluate("document.getElementById('phone-toggle').click()");
+    await until("state.phone_coach.enabled",'Phone reminders enabled');
+  }
+  await evaluate("document.getElementById('phone-approach').click()");
+  await until("state.phone_coach.allow_approach",'Approach opt-in works');
+  await evaluate("document.getElementById('phone-approach').click()");
+  await until("!state.phone_coach.allow_approach",'Approach disabled independently');
+  await api('/api/robot',{action:'target_center'});
+  await api('/api/robot',{action:'reset'});
+  await api('/api/settings',{focus_seconds:60,break_seconds:5,focus_repeats:1,focus_goal_seconds:0});
+  await api('/api/timer',{action:'start'});
+  await api('/api/robot',{action:'phone'});
+  await until(`state.phone_coach.nudges>${phoneBefore.nudges}`,'Sustained phone reminder',phoneBefore.grace_seconds*1000+10000);
+  assert.equal((await evaluate("fetch('/api/state').then(r=>r.json())")).robot.left,0,'Reminder-only mode stays parked');
+  await api('/api/timer',{action:'pause'});
+  await until("state.phone_coach.status==='paused'",'Pause suspends phone coaching');
+  await evaluate("document.getElementById('phone-snooze').click()");
+  await until("state.phone_coach.snooze_seconds>290",'Snooze works');
+  await api('/api/timer',{action:'reset'});
+  await api('/api/robot',{action:'phone'});
+  await api('/api/phone-coach',{action:'toggle'});
+  await until("!state.phone_coach.enabled",'Phone reminders disabled');
+  if(phoneBefore.enabled)await api('/api/phone-coach',{action:'toggle'});
+  if(phoneBefore.allow_approach)await api('/api/phone-coach',{action:'approach'});
+  await api('/api/settings',{focus_seconds:initial.focus_seconds,break_seconds:initial.break_seconds,focus_repeats:initial.focus_repeats,focus_goal_seconds:initial.focus_goal_seconds});
   await view('desk');
   // Add, edit, select and complete tasks through the real UI.
   const unique=`UI check ${Date.now()}`;
@@ -202,7 +231,7 @@ try{
   await shot('desk-mobile.png');await view('robot');await shot('robot-mobile.png');await view('settings');await shot('settings-mobile.png');
   assert.deepEqual(errors,[],'No browser runtime errors');
   assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/api/camera'))"),false,'No camera images requested');
-  console.log('Browser checks passed: task add/edit/select/complete, typed minute/second lengths, short focus/break completion, pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera/pet preview, 320/390/768px layouts, zero JS errors.');
+  console.log('Browser checks passed: optional phone reminder, approach toggle, pause/snooze/off, task add/edit/select/complete, typed minute/second lengths, short focus/break completion, pause/resume/reset, volume/mute/beep, separate LED open/close, mirror preferences, pointer/keyboard/touch drive, cliff latch/reset, navigation stop, no camera/pet preview, 320/390/768px layouts, zero JS errors.');
   console.log(`Screenshots: ${profile}`);
 }catch(error){
   if(socket?.readyState===WebSocket.OPEN){try{await shot('failure.png');console.error('Diagnostics:',await evaluate("({notice:document.getElementById('notice').textContent,connection:document.getElementById('connection').textContent,view:document.body.dataset.view,viewport:[innerWidth,innerHeight]})"));console.error('Screenshot:',join(profile,'failure.png'));}catch{}}

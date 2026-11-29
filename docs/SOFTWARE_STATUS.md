@@ -27,3 +27,14 @@ Run `python -m unittest discover -s tests` and the browser check described in
 not establish physical wiring, braking distance, camera accuracy or battery runtime.
 The retained hardware diagnostics are the source of the integrated driver tuning;
 new physical performance claims still require measured evidence from the robot.
+
+## Phone-use check-ins
+
+The optional prototype now decodes COCO phone detections alongside people from
+the shared NanoDet model, associates them spatially, and requires distinct fresh
+frames over a grace period during focus. Settings provides master enable, approach
+opt-in, snooze and status. Preferences persist in SQLite. Motor requests pass
+through existing safety controls. This is phone presence detection, not proof of
+inattention or unproductive work. Mounted-camera accuracy, calculator/notebook
+confusion, Pi throughput and physical stopping margins still need testing; see
+[the validation checklist](PHONE_COACH.md).

@@ -39,7 +39,7 @@ function accept(next){
   $('mode-tag').textContent=hardware?'HARDWARE':'SIMULATION';$('robot-mode').textContent=hardware?'HARDWARE':'SIMULATION';
   $('mode').textContent=hardware?'Raspberry Pi hardware':liveCamera?'Live detection · simulated wheels':'Simulation';
   $('simulation-controls').hidden=hardware;
-  for(const b of document.querySelectorAll('[data-robot="face"],[data-robot="person"],[data-robot="camera_fault"],[data-robot^="target_"]'))b.hidden=liveCamera;
+  for(const b of document.querySelectorAll('[data-robot="phone"],[data-robot="face"],[data-robot="person"],[data-robot="camera_fault"],[data-robot^="target_"]'))b.hidden=liveCamera;
   $('range').textContent=r.range_valid&&r.distance!=null?`${r.distance.toFixed(2)} m`:'Unavailable';
   $('left-wheel').textContent=`${Math.round(r.left*100)}%`;$('right-wheel').textContent=`${Math.round(r.right*100)}%`;
   $('safety-title').textContent=next.error?'Controller stopped':r.inhibited?'Movement locked':'Controls enabled';
@@ -75,11 +75,22 @@ function accept(next){
   $('robot-volume-value').textContent=`${Math.round(audio.volume*100)}%`;
   $('test-robot-sound').disabled=!audio.available;
   $('robot-audio-status').textContent=audio.available?'Speaker ready':'Speaker unavailable. Check the robot audio output.';
+  const phone=next.phone_coach;
+  $('phone-status').textContent=phone.status.replaceAll('_',' ').toUpperCase();
+  $('phone-message').textContent=phone.message;
+  $('phone-observed').textContent=`${Math.floor(phone.observed_seconds)}s / ${phone.grace_seconds}s`;
+  $('phone-nudges').textContent=phone.nudges;$('phone-motion').textContent=phone.motion;
+  $('phone-toggle').textContent=phone.enabled?'Disable phone reminders':'Enable phone reminders';
+  $('phone-toggle').setAttribute('aria-pressed',String(phone.enabled));
+  $('phone-approach').textContent=phone.allow_approach?'Disable':'Enable';
+  $('phone-approach').setAttribute('aria-pressed',String(phone.allow_approach));
+  $('phone-snooze').disabled=!phone.enabled;
   const attention=next.attention;
   const attentionStatus=!attention.enabled?'off':next.state!=='focus'?'standby':next.paused?'paused':attention.snooze_seconds>0?'snoozed':attention.status==='off'?'standby':attention.status;
   const titles={standby:'Focus session inactive',visible:'Face in view',not_visible:'Face out of view',away:'Person out of view',unknown:'Detection unavailable',paused:'Focus paused',snoozed:'Reminders snoozed',off:'Reminders disabled'};
   $('attention-status').textContent=attentionStatus.replaceAll('_',' ').toUpperCase();$('attention-title').textContent=titles[attentionStatus]||'Checking presence';
   $('attention-message').textContent=attentionStatus===attention.status?attention.message:attentionStatus==='standby'?'Reminders are available during focus sessions.':titles[attentionStatus];$('attention-missing').textContent=`${Math.floor(attention.missing_seconds)}s`;
+  if(attention.suppressed_by_phone){$('attention-status').textContent='SUSPENDED';$('attention-title').textContent='Phone-use reminders enabled';$('attention-message').textContent='Face visibility reminders resume when phone-use reminders are disabled.';}
   $('nudge-count').textContent=attention.nudges;$('attention-grace').textContent=`${attention.grace_seconds}s`;
   $('coach-toggle').textContent=attention.enabled?'Disable reminders':'Enable reminders';$('water-toggle').textContent=next.water_enabled?'Disable':'Enable';
   $('autonomy-toggle').textContent=next.autonomy.enabled?'Disable auto facing':'Enable auto facing';$('autonomy-toggle').setAttribute('aria-pressed',String(next.autonomy.enabled));
@@ -286,3 +297,7 @@ async function poll(){
 for(const b of document.querySelectorAll('[data-drive]'))b.disabled=true;
 setView(new URLSearchParams(location.search).get('view')==='hardware'?'robot':'desk');
 setInterval(updateTimer,250);poll();
+
+$('phone-toggle').addEventListener('click',()=>command('phone-coach',{action:'toggle'}));
+$('phone-approach').addEventListener('click',()=>command('phone-coach',{action:'approach'}));
+$('phone-snooze').addEventListener('click',()=>command('phone-coach',{action:'snooze'}));

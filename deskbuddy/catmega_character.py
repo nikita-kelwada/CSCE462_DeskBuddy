@@ -69,7 +69,7 @@ class CatMegaCharacter:
         if getattr(self, 'previous_series', None) is not None and series > self.previous_series:
             self.completion('focus')                 # whole repeated series done: celebrate again
         self.previous_series = series
-        self.behavior.set_approaching(companion.approaching and state not in ('sleeping', 'focus'))
+        self.behavior.set_approaching(companion.approaching and state != 'sleeping' and (state != 'focus' or companion.phone_check_in))
         self.behavior.update(dt)
         scale = max(1,min(surface.get_width()//64,(surface.get_height()-72)//64))
         center = surface.get_rect().center

@@ -138,7 +138,7 @@ class CatEffects:
                 a = t * 3 + i * math.pi / 2
                 self.sparkle(pygame, surface, round(cat_rect.centerx + math.cos(a) * cat_rect.width * .6),
                              round(cat_rect.centery + math.sin(a) * cat_rect.height * .45), unit * 2)
-        elif state == 'focus':
+        elif state == 'focus' and not (companion.phone_check_in and companion.approaching):
             self.book(pygame, surface, cat_rect, now, unit)
         elif state == 'celebration':
             for i in range(28):

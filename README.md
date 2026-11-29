@@ -40,7 +40,7 @@ The root launch scripts remain stable; implementation code lives in `deskbuddy/`
 
 - **Focus:** tasks, session history, Start/Pause/Resume/Reset, and **Timer settings**.
 - **Robot:** hold-to-drive, person/sensor status, following, facing and emergency stop.
-- **Settings:** sound, presence reminders and automatic facing.
+- **Settings:** sound, optional phone-use reminders, face visibility reminders and automatic facing.
 
 Timer settings supports focus/break lengths in minutes or seconds and either a
 cycle count or study-time goal. One cycle is **focus + break**. For example,
@@ -59,6 +59,12 @@ Tasks, preferences, sessions and timer checkpoints use SQLite at
 `data/productivity.sqlite3`. This directory and local databases are ignored by Git.
 Timers keep running when the browser closes while the controller remains running.
 Face visibility is a presence cue, not a measurement of concentration or identity.
+
+Optional **Phone-use reminders** run during unpaused focus with the current Pi
+`person` vision backend. Sustained phone detections near one visible person trigger
+a meow; brief approach movement is separately optional. Both default off. See
+[phone coach behavior and validation](docs/PHONE_COACH.md) before demonstrating
+this prototype; object confusion and physical stopping distance need real testing.
 
 ## Run on the Raspberry Pi
 

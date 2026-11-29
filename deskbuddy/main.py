@@ -9,6 +9,7 @@ from collections import deque
 
 from .audio import Audio
 from .attention import AttentionCoach
+from .phone_coach import PhoneCoach
 from .autonomy import FacingController
 from .behaviors import Companion, State
 from .camera import MockCamera, PersonTracker
@@ -35,6 +36,7 @@ class Application:
         self.follow = config.follow_enabled
         self.last_status = -math.inf
         self.attention = AttentionCoach(config)
+        self.phone_coach = PhoneCoach(config)
         self.facing = FacingController(config)
         self.last_safety_reason = None
         self.events = deque(maxlen=60)
@@ -100,6 +102,7 @@ class Application:
 
     def drive(self, direction, now, speed=None):
         """Short renewable manual lease, shared by hardware and mock control."""
+        self.phone_coach.cancel_motion()
         self.facing.cancel('Manual control; parked after release')
         self.follower.stop('Manual control')
         if direction == 'stop':
@@ -205,6 +208,9 @@ class Application:
             self.notify('focus', 'Break reminder acknowledged. Enjoy your break!')
             return True
         if self.companion.state == State.FOCUS:
+            self.phone_coach.snooze_until = now + 300
+            self.phone_coach.cancel_motion()
+            self.phone_coach.clear_evidence()
             self.attention.snooze_until = now + 300
             self.facing.cancel('Check-ins snoozed')
             self.notify('attention', 'Check-ins snoozed for five minutes.')
@@ -292,6 +298,8 @@ class Application:
         far_away = detected and person.kind == 'person' and person.width < self.config.presence_min_width
         if self.safety.reason != self.last_safety_reason:
             if self.safety.reason:
+                self.phone_coach.cancel_motion()
+                self.phone_coach.clear_evidence()
                 self.facing.cancel('Safety stop')
                 self.manual, self.manual_until = STOP, 0
                 if self.safety.latched or not self.config.auto_rearm:
@@ -336,7 +344,14 @@ class Application:
             if not self.follow and c.state in (State.GREETING, State.BREAK):
                 self.facing.request('arrival' if c.state == State.GREETING else 'break', now)
         self._update_follower_mission(before, now, detected)
-        nudge = self.attention.update(person, focusing=self.companion.state == State.FOCUS,
+        phone_nudge = self.phone_coach.update(person, focusing=self.companion.state == State.FOCUS,
+                                              paused=self.companion.timer.paused_remaining is not None,
+                                              now=now, last_motion=self.last_moving, blocked=self.motors.inhibited or self.motors.front_edge or self.motors.back_edge)
+        if phone_nudge:
+            self.companion.react('notice', now, 2)
+            self.companion.sounds.append('phone_reminder')
+            self.notify('attention', phone_nudge)
+        nudge = self.attention.update(person, focusing=self.companion.state == State.FOCUS and not self.phone_coach.enabled,
                                       paused=self.companion.timer.paused_remaining is not None, now=now)
         if nudge:
             self.companion.react('notice', now, 2)
@@ -353,7 +368,9 @@ class Application:
                 self.companion.sounds.append('notification')
                 self.notify('wellbeing', 'Water check: take a sip when you reach a stopping point.')
         free = not self.motors.inhibited and now >= self.manual_until
-        auto_motion = self.facing.update(person, reading, now, permitted=free and not self.follower.active)
+        phone_motion = self.phone_coach.motion(person, reading, now=now,
+                                               permitted=free and not self.motors.front_edge and not self.motors.back_edge)
+        auto_motion = self.facing.update(person, reading, now, permitted=free and not self.follower.active and not self.phone_coach.active(now))
         follow_motion = self.follower.update(person, reading, now, front_edge=self.motors.front_edge,
                                              back_edge=self.motors.back_edge, permitted=free)
         for kind, message in self.follower.drain_events():
@@ -371,6 +388,8 @@ class Application:
                     (max(motion.left, motion.right) > 0 and reading.distance_m < self.config.near_m)):
                 self.manual, self.manual_until = STOP, 0
                 motion = STOP
+        elif phone_motion != STOP:
+            motion = phone_motion
         elif auto_motion != STOP:
             motion = auto_motion
         elif self.follower.active:
@@ -382,7 +401,8 @@ class Application:
         if last_check is None or now - last_check > self.config.command_timeout:
             self.motors.emergency_stop()
         self.motors.command(motion, now)
-        self.companion.approaching = (self.follower.driving and
+        self.companion.phone_check_in = phone_motion.left > 0 and phone_motion.right > 0
+        self.companion.approaching = ((self.follower.driving or self.companion.phone_check_in) and
                                       self.motors.output.left > 0 and self.motors.output.right > 0)
         if self.motors.output != STOP:
             self.last_moving = now

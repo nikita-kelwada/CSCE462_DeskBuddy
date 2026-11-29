@@ -13,10 +13,10 @@ import threading
 log = logging.getLogger(__name__)
 
 # companion event -> cat sound
-CAT_SOUNDS = {'greeting': 'trill', 'notification': 'meow_ask', 'celebration': 'meow', 'tap': 'trill',
+CAT_SOUNDS = {'phone_reminder': 'meow', 'greeting': 'trill', 'notification': 'meow_ask', 'celebration': 'meow', 'tap': 'trill',
               'break_alert': 'mew', 'break_over': 'meow', 'purr': 'purr', 'excited': 'meow',
               'surprised': 'meow_ask', 'found': 'trill', 'reached': 'mew', 'edge': 'hiss', 'error': 'error'}
-TONES = {'greeting': (523, 659), 'notification': (880, 660, 880), 'celebration': (523, 659, 784, 1047),
+TONES = {'phone_reminder': (880, 660, 880), 'greeting': (523, 659), 'notification': (880, 660, 880), 'celebration': (523, 659, 784, 1047),
          'tap': (740,), 'break_alert': (988, 784), 'break_over': (659, 523), 'purr': (196, 220, 196),
          'excited': (784, 988, 1175), 'surprised': (440, 880), 'found': (587, 880), 'reached': (880, 1175),
          'edge': (330, 247), 'error': (400, 300)}

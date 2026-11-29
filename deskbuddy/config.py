@@ -34,6 +34,11 @@ class Config:
     sleep_seconds: float = 60
     attention_grace_seconds: float = 15
     attention_nudge_seconds: float = 60
+    phone_score: float = 0.55
+    phone_grace_seconds: float = 12
+    phone_cooldown_seconds: float = 120
+    phone_min_frames: int = 4
+    phone_approach_seconds: float = 2
     autonomy_enabled: bool = False
     auto_turn_seconds: float = 0.6
     auto_turn_speed: float = 0.12
@@ -154,6 +159,16 @@ class Config:
                 raise ValueError(f'{name} must be in (0, 1]')
         if self.auto_turn_seconds > 2:
             raise ValueError('Autonomous facing must be bounded to at most two seconds')
+        for name in ('phone_grace_seconds','phone_cooldown_seconds','phone_approach_seconds'):
+            value = getattr(self,name)
+            if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'{name} must be positive and finite')
+        if self.phone_approach_seconds > 3:
+            raise ValueError('Phone check-in approach must be bounded to at most three seconds')
+        if type(self.phone_min_frames) is not int or not 2 <= self.phone_min_frames <= 100:
+            raise ValueError('phone_min_frames must be from 2 to 100')
+        if isinstance(self.phone_score,bool) or not isinstance(self.phone_score,(int,float)) or not math.isfinite(self.phone_score) or not 0 < self.phone_score <= 1:
+            raise ValueError('phone_score must be in (0, 1]')
         if self.auto_turn_speed > min(self.turn_speed, self.forward_speed):
             raise ValueError('Autonomous turn speed must not exceed configured movement limits')
         for name in ('fullscreen', 'mirror', 'rotate_180', 'camera_flip', 'invert_left',

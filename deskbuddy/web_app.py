@@ -76,6 +76,10 @@ class Dashboard:
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key == 'attention_enabled':
                 self.app.attention.enabled = bool(value)
+            elif key == 'phone_coach_enabled':
+                self.app.phone_coach.enabled = bool(value)
+            elif key == 'phone_coach_approach':
+                self.app.phone_coach.allow_approach = bool(value)
             elif key == 'water_enabled':
                 self.app.water_enabled = bool(value)
             elif key == 'follow_enabled':
@@ -276,7 +280,8 @@ class Dashboard:
                     'cycle_focus_seconds': a.companion.cycle_focus_seconds,
                     'cycle_break_seconds': a.companion.cycle_break_seconds,
                     'active_task': self.active_task, 'tasks': tasks, 'sessions': sessions,
-                    'attention': a.attention.snapshot(now), 'events': list(a.events),
+                    'phone_coach': a.phone_coach.snapshot(now),
+                    'attention': dict(a.attention.snapshot(now), suppressed_by_phone=a.phone_coach.enabled), 'events': list(a.events),
                     'alert': a.companion.alert_active(now),
                     'follower': a.follower.snapshot(),
                     'autonomy': a.facing.snapshot(now),
@@ -367,9 +372,30 @@ class Dashboard:
                 elif action == 'park':
                     a.facing.enabled = False
                     a.facing.cancel('Parked by operator')
+                    a.phone_coach.snooze_until = now + 300
+                    a.phone_coach.clear_evidence()
                 else:
                     raise ValueError('Unknown autonomy action.')
                 a.notify('companion', a.facing.reason)
+            elif path == '/api/phone-coach':
+                action = data.get('action')
+                if action not in ('toggle', 'approach', 'snooze'):
+                    raise ValueError('Unknown phone coaching action.')
+                self.revoke_drive()
+                coach = a.phone_coach
+                coach.clear_evidence()
+                if action == 'toggle':
+                    coach.enabled = not coach.enabled
+                    coach.snooze_until = 0
+                elif action == 'approach':
+                    coach.allow_approach = not coach.allow_approach
+                else:
+                    coach.snooze_until = now + 300
+                self.db.executemany('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                                    [('phone_coach_enabled', int(coach.enabled)),
+                                     ('phone_coach_approach', int(coach.allow_approach))])
+                self.db.commit()
+                a.notify('companion', 'Phone-use reminder settings updated.')
             elif path == '/api/coach':
                 action = data.get('action')
                 if action == 'toggle':
@@ -502,6 +528,11 @@ class Dashboard:
                     if a.hardware:
                         raise ValueError('Simulated tap input is unavailable in hardware mode.')
                     a.sensors.set(tap=True)
+                    return self.snapshot()
+                if action == 'phone':
+                    if a.live_camera:
+                        raise ValueError('Mock phone injection is unavailable with a live camera.')
+                    a.camera.set(phone_visible=not a.camera.snapshot().phone_visible)
                     return self.snapshot()
                 if action in ('face', 'obstacle'):
                     if a.hardware:
@@ -801,6 +832,7 @@ def main():
         if args.demo:
             config.focus_seconds, config.break_seconds = 20, 5
             config.attention_grace_seconds, config.attention_nudge_seconds = 3, 8
+            config.phone_grace_seconds = 3
             config.auto_turn_cooldown = 3
         dashboard = Dashboard(config, database, args.hardware, args.sound, args.display, args.live_camera)
         server = Server((str(address), args.port), Handler)

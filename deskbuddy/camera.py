@@ -18,6 +18,8 @@ class Person:
     width: float = 0.0  # target box width as a fraction of the frame (a big face = close)
     kind: str = ''  # face / side / body (YuNet tracker); '' for the HOG tracker
     fresh: bool = True  # False = the tracker is only holding a recent box (no detection in this frame)
+    phone_visible: bool | None = None  # None = unavailable/ambiguous; not proof of attention
+    phone_confidence: float = 0.0
 
 
 class MockCamera:
@@ -26,14 +28,17 @@ class MockCamera:
         self.lock = threading.Lock()
         self.detected, self.x, self.failed, self.auto = True, 0.0, False, True
         self.face_visible = True
+        self.phone_visible = False
         self.started = time.monotonic()
 
     def start(self):
         pass
 
-    def set(self, *, detected=None, x=None, failed=None, face_visible=None, width=None):
+    def set(self, *, detected=None, x=None, failed=None, face_visible=None, width=None, phone_visible=None):
         with self.lock:
             self.auto = False
+            if phone_visible is not None:
+                self.phone_visible = bool(phone_visible)
             if width is not None:
                 self.width = width
             if detected is not None:
@@ -50,7 +55,9 @@ class MockCamera:
             now = time.monotonic()
             x = 0.65 * math.sin((now - self.started) * 0.35) if self.auto else self.x
             return Person(self.detected, x, now, not self.failed, self.detected and self.face_visible,
-                          getattr(self, 'width', 0.2) if self.detected else 0.0, 'face' if self.detected else '')
+                          getattr(self, 'width', 0.2) if self.detected else 0.0, 'person' if self.detected else '',
+                          True, self.phone_visible if self.detected else None,
+                          1.0 if self.detected and self.phone_visible else 0.0)
 
     def close(self):
         return True

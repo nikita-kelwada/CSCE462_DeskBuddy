@@ -567,6 +567,13 @@ class EffectsRenderTests(unittest.TestCase):
             pet.transition(State.FOCUS,.3)
             cat.draw(pygame,surface,pet,.3)
             self.assertEqual(cat.behavior.animation_name,'idle')
+            pet.phone_check_in = True
+            cat.draw(pygame,surface,pet,.4)
+            self.assertEqual(cat.behavior.animation_name,'approach')
+            pet.approaching = False
+            pet.phone_check_in = False
+            cat.draw(pygame,surface,pet,.5)
+            self.assertEqual(cat.behavior.animation_name,'idle')
         finally:
             pygame.quit()
 
