@@ -1,6 +1,6 @@
 # Deskbuddy
 
-Deskbuddy is a Raspberry Pi 3B+ desk companion for CSCE 462. A front-facing screen
+Deskbuddy is a Raspberry Pi 4 desk companion for CSCE 462. A front-facing screen
 shows an animated cat while the controller runs study timers, local person
 tracking, MPU6050 tap interactions, speakers, and safety-controlled wheels.
 The web app is its phone/desktop control panel. No cloud service is required.
@@ -38,8 +38,12 @@ The root launch scripts remain stable; implementation code lives in `deskbuddy/`
 
 ## Web interface
 
-- **Focus:** tasks, session history, Start/Pause/Resume/Reset, and **Timer settings**.
-- **Robot:** hold-to-drive, person/sensor status, following, facing and emergency stop.
+- **Focus:** tasks, session history, Start/Pause/Resume/Reset, presets (25/45/60 min
+  focus, which also pick a 5/10/15 min break) and **Timer settings**. **Custom** lights up
+  when a length isn't a preset; lengths are set in Timer settings.
+- **Robot:** hold-to-drive, person/sensor status, **Follow person** (shown as
+  **● Follow person: ON** in green when on), **Face person**, and emergency stop.
+  A **🚶 Moving** tag appears in the header while the wheels turn.
 - **Settings:** sound, optional phone-use reminders, face visibility reminders and automatic facing.
 
 Timer settings supports focus/break lengths in minutes or seconds and either a
@@ -62,27 +66,158 @@ Face visibility is a presence cue, not a measurement of concentration or identit
 
 Optional **Phone-use reminders** run during unpaused focus with the current Pi
 `person` vision backend. Sustained phone detections near one visible person trigger
-a meow; brief approach movement is separately optional. Both default off. See
-[phone coach behavior and validation](docs/PHONE_COACH.md) before demonstrating
-this prototype; object confusion and physical stopping distance need real testing.
+a meow; the check-in approach is separately optional. Both default off. When approach
+is on, the robot drives over using the follow approach, then backs away (see
+[Robot movement](#robot-movement)). See [phone coach behavior and validation](docs/PHONE_COACH.md)
+before demonstrating this prototype; object confusion and physical stopping distance
+need real testing.
+
+## Study sessions
+
+```
+Start focus ─► focus timer ─► celebration ─► break WAITS ─(tap)─► break timer
+                                                                       │
+      ┌──────────────── more rounds left ◄─────────────────────────────┘
+      ▼                                                        last round
+ next round WAITS ─(tap)─► focus timer ─► …           ─► final celebration ─► idle
+```
+
+- When focus ends, the cat celebrates and the break **waits** (the clock stands still)
+  with a "break time" cue every 3 s, then every 10 s. **Tap the robot (1–3 taps)** or
+  press **Start break** to start it. A break started directly from the Break tab starts at once.
+- With more than one cycle, the next focus round also **waits for a tap** (or
+  **Start round N**), with a "time to focus" cue every 10 s, so the user decides when to
+  lock back in. After the last break of a repeated plan the cat celebrates once more.
+- One focus + break (a single cycle) ends idle.
+- Taps outside these moments: 1 = happy, 2 = excited, 3 = purr, 4+ = show the phone
+  address and pairing code. A tap also wakes the sleeping cat.
+- The cat sleeps at startup until it sees someone at the desk, is tapped, or the
+  website's robot Stop/Start (reset) button is pressed. Away for 30 s → waiting
+  (in its box); no one for 3 min → asleep.
+
+## Robot movement
+
+Everything goes through the motor safety controller (directional cliff interlock).
+
+| Move | When | What it does |
+|---|---|---|
+| **Follow** | On from the first focus session, through later sessions, until the user presses **Follow person**; only that button changes it | Break starts: drives to the user. Next round starts (tap): backs away to ~0.75 m (stops early at a rear edge, max 4 s). Parked during focus. No following outside study sessions |
+| **Phone check-in** | Focus, phone reminders + approach enabled, sustained phone detection | Drives over (follow approach), plays the reminder, stays 8 s, then backs away. A tap ("locking in") or acknowledging backs it away now; a desk edge just stops it |
+| **Keep in view** | Phone reminders on, user off-centre during focus | Turn-in-place toward the user (the follow face turn) |
+| **Face person** | Website button (no cooldown); Automatic facing (if enabled) on arrival and break start while Follow is off, and at attention check-ins | Turns in place until the user is centred; gives up after 8 s. Never drives |
+| **Celebration wiggle** | Focus complete, Follow on | A few short turns in place |
+
+How the follower moves (`deskbuddy/follow.py`):
+- Drives toward the user curving with the inside wheel slowed, and slows down while curving so the
+  turn wins. Turns in place when the user is far off to the side.
+- Turns only on **fresh** camera detections (never on a box the tracker is merely holding), and
+  stops to look when driving 0.6 s without a fresh detection.
+- **Adaptive turns:** if a turn didn't move the user in the image (motor stall), the next turns
+  get longer (up to 2.5×); if it swung past the centre, shorter.
+- If the camera misses the user during a break approach but the distance sensor sees something
+  within 1 m straight ahead, it drives to it and stops at `follow_target_m` (0.20 m).
+- After losing the user off one side while driving, it turns that way at once; if nobody is in
+  view at the start, it peeks left and right before a full search.
+
+## Vision
+
+Person detection uses **NanoDet-Plus** (OpenCV Zoo, whole-body, works with the face out of view)
+with **YuNet** faces at half resolution as a close-up fallback and for the presence reminder
+(`"vision_backend": "person"`). About 2 frames/s on a warm Pi 4.
+
+The camera on this robot is **mounted upside down**: `config.deskbuddy.json` sets
+`"camera_rotate_180": true` together with `"turn_invert": true` (rotating the image also swaps
+left/right, so the turn direction flips with it; change them together). Check orientation and
+detection with the robot's real detector (stop the app first):
+
+```sh
+python3 scripts/camera_check.py       # 6 frames as-is and rotated; saves /tmp/camera_check.jpg
+```
+
+## Logs and tuning
+
+On the robot (`--hardware`), two logs are written to `data/` for tuning:
+
+- `data/follow.log`: every follower decision (one line per camera frame): mission, status,
+  person x/width (`held` = not a fresh detection), distance, edges and motor command.
+- `data/companion.log`: presence and state changes and what caused them (camera, too-far
+  person ignored, distance-sensor arrival).
+
+Useful settings in `config.deskbuddy.json` / `deskbuddy/config.py`: `left_trim`/`right_trim`
+(straight driving), `min_duty`, `kick_seconds`, `follow_target_m`, `retreat_distance_m`,
+`retreat_max_seconds`, `person_score`, `presence_min_width`, `away_seconds`, `sleep_seconds`,
+`camera_timeout`.
+
+**Motor power:** with the motors on the Pi's 5 V pin the L298N leaves them about 3 V; turns and
+starts often hum without moving and the Pi reports under-voltage. Power the L298N motor input
+from a separate supply (power bank, or 4–6 AA cells with grounds joined) for reliable movement.
 
 ## Run on the Raspberry Pi
 
-Follow [setup and testing](docs/SETUP_STEPS.md) and the
-[current hardware reference](docs/HARDWARE.md). Install platform packages on the Pi:
+The robot runs on Raspberry Pi OS with the **system** Python and apt packages (no virtual
+environment). Follow [setup and testing](docs/SETUP_STEPS.md) and the
+[current hardware reference](docs/HARDWARE.md) for wiring.
+
+**1. One-time setup**
 
 ```sh
-sudo apt install python3-venv python3-pygame python3-opencv python3-gpiozero python3-picamera2 python3-smbus2 alsa-utils
-python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
-python scripts/check_setup.py --hardware --config config.deskbuddy.json --display --sound
+sudo apt install python3-pygame python3-opencv opencv-data python3-gpiozero python3-lgpio \
+    python3-picamera2 python3-smbus2 python3-pil alsa-utils i2c-tools
+```
+
+In `/boot/firmware/config.txt` (or `sudo raspi-config` → Interface Options) enable I2C for
+the MPU6050 tap sensor, and set the Camera Module 3 explicitly, then reboot:
+
+```
+dtparam=i2c_arm=on
+camera_auto_detect=0
+dtoverlay=imx708
+```
+
+`i2cdetect -y 1` should then show the MPU6050 at `68`.
+
+**2. Check the setup** (reads files and packages only; no motors or sensors):
+
+```sh
+cd ~/462/CSCE462_Project
+python3 scripts/check_setup.py --hardware --config config.deskbuddy.json --display --sound
+```
+
+**3. Start the robot**
+
+```sh
+cd ~/462/CSCE462_Project
 scripts/start_deskbuddy.sh
 ```
 
-The launcher uses the current hardware profile, cat display, cat sounds and
-`--host lan`. Open the printed address on the same trusted Wi-Fi and enter the
-six-digit pairing code. The screen shows the address/code at startup; four taps
+This runs `web_app.py --hardware --config config.deskbuddy.json --display --sound --host lan`
+and restarts it 5 s after a crash. Open the printed address on the same trusted Wi-Fi and
+enter the six-digit pairing code. The screen shows the address/code at startup; four taps
 show it again. Localhost does not need pairing. See [phone access](docs/MOBILE.md).
+
+**4. Start automatically at login** (the robot's normal setup): the desktop autostart entry
+waits 5 s after login, runs `scripts/start_deskbuddy.sh` and writes its output to
+`~/deskbuddy.log`. Check the `Exec` path in the file matches your checkout, then:
+
+```sh
+mkdir -p ~/.config/autostart
+cp deploy/autostart/deskbuddy.desktop ~/.config/autostart/
+```
+
+Remove `~/.config/autostart/deskbuddy.desktop` to stop autostarting.
+
+**Stop / restart.** Only one controller may run against the hardware, so stop it before any
+diagnostic. In the terminal that started it press **Ctrl+C**. If it was autostarted (or is in
+the background), stop the restart loop first, then the app:
+
+```sh
+pkill -f start_deskbuddy.sh
+pkill -f "python3 web_app.py"
+pgrep -af web_app.py        # nothing listed = stopped
+```
+
+Restart with `scripts/start_deskbuddy.sh` (or log out and back in for autostart). Code and
+`config.deskbuddy.json` changes need a restart; `web/` files only need a page reload.
 
 Current hardware mode uses directional cliff protection and automatic rearming
 for non-operator faults. **Stop robot** remains latched until an explicit reset.
@@ -91,21 +226,27 @@ assembled robot. Software configuration flags are not electrical measurements.
 
 ## Hardware diagnostics
 
-These commands run on the Pi and may access physical devices. Stop the main
-controller before using them. Support the robot with wheels lifted for motor tests.
+These commands use the physical devices. **Stop the main controller first** (see above).
+Lift the wheels off the desk for `motors`.
 
 ```sh
-python3 scripts/hardware/diagnostics.py --help
-python3 scripts/hardware/diagnostics.py check
-python3 scripts/hardware/diagnostics.py watch
-python3 scripts/hardware/diagnostics.py tap
-python3 scripts/hardware/diagnostics.py steer
-python3 scripts/hardware/back_edge.py --help
+python3 scripts/hardware/diagnostics.py --help       # all modes
+python3 scripts/hardware/diagnostics.py check        # one-shot sensors/IMU/camera/power check
+python3 scripts/hardware/diagnostics.py watch        # live distance + cliff readings
+python3 scripts/hardware/diagnostics.py motors       # each wheel forward/back (wheels lifted!)
+python3 scripts/hardware/diagnostics.py straight     # 2 s forward: tune LEFT_TRIM / RIGHT_TRIM
+python3 scripts/hardware/diagnostics.py tap          # tap detection
+python3 scripts/hardware/diagnostics.py steer        # which way the robot turns (camera)
+python3 scripts/hardware/diagnostics.py follow       # standalone person following
+python3 scripts/camera_check.py                      # camera orientation + real person detector
+python3 scripts/hardware/back_edge.py                # rear cliff test (reverses!)
 ```
 
-The diagnostics share the active models, sprites and sound module. Read-only
-component checks also remain in `scripts/run_camera.py`, `scripts/run_sensors.py`
-and `scripts/read_cliffs.py`. `scripts/run_tires.py` uses simulated wheels.
+The diagnostics share the active models, sprites and sound module; their tuning constants
+(trims, turn pulses, camera rotation) are kept in step with `config.deskbuddy.json`.
+Read-only component checks also remain in `scripts/run_camera.py` (uses the older HOG
+detector), `scripts/run_sensors.py` and `scripts/read_cliffs.py`. `scripts/run_tires.py`
+uses simulated wheels.
 
 ## Repository layout
 
@@ -118,12 +259,12 @@ and `scripts/read_cliffs.py`. `scripts/run_tires.py` uses simulated wheels.
 | `web/` | Browser HTML, CSS, JavaScript and licensed local font |
 | `config.deskbuddy.json` | Current robot configuration |
 | `config/examples/` | Unconfigured template and shared-cliff adapter example |
-| `scripts/` | Preflight, simulation acceptance, browser and component checks |
+| `scripts/` | Preflight, simulation acceptance, browser and component checks, `camera_check.py` |
 | `scripts/hardware/` | Physical robot diagnostics |
 | `tests/` | Automated regression tests |
 | `deploy/autostart/` | Optional Pi desktop autostart entry |
 | `docs/` | Setup, wiring, web controls, animations and report references |
-| `data/` | Local runtime data; ignored by Git |
+| `data/` | Local runtime data and the `follow.log` / `companion.log` tuning logs; ignored by Git |
 
 ## Verification
 
@@ -141,7 +282,8 @@ node scripts/check_robot_ui.mjs --url http://localhost:8000
 
 The browser check exercises timer settings, repeated cycles, tasks, pairing-safe
 controls and phone layouts. It refuses hardware mode and leaves simulated motors
-stopped. It requires Node 22+ and Chrome. For headless display/audio verification,
+stopped. It requires Node 22+ and Chrome, so run it from a laptop against the Pi's address
+(Node is not installed on the robot). For headless display/audio verification,
 set `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy` on the test server.
 Mock tests do not verify actual wiring, detection accuracy or stopping distance.
 
