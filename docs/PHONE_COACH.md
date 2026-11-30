@@ -25,6 +25,13 @@ proof of attention. No claim of measured recognition accuracy is made.
   negative/unknown/off-center frame or a gap longer than `camera_timeout`.
   Control-loop ticks cannot count the same camera frame repeatedly. Movement
   clears evidence; assessment waits 0.8 seconds after the last motor output.
+- **The robot profile (`config.deskbuddy.json`) uses `phone_score` 0.25 and
+  `phone_grace_seconds` 8.** Measured on the robot 2026-11-29 with the camera at
+  table height: a phone held up at chest height scored 0.20-0.44 (never 0.55);
+  with no phone in view the score never exceeded 0.12. At 0.25 the longest
+  unbroken run was 9.4 s, so 12 s never triggered. `--demo` overrides the grace to 3 s.
+  The robot profile also shortens the phone check-in cooldown to 60 s
+  (`phone_cooldown_seconds`) so the check-in can be shown again during a demo.
 - A qualifying detection sends an event, notice reaction and `phone_reminder`
   sound (a meow with the robot's `cat` audio backend). Further reminders have a
   **120-second cooldown**. The timer keeps running; no focus score or penalty is

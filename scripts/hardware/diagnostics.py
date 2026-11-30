@@ -95,7 +95,7 @@ TAP_MAX_THRESHOLD = 0.8            # never require more than this (so normal tap
 CAM_W, CAM_H = 640, 360            # 16:9 like the IMX708 sensor (full view). Bigger = finds people further away
 CAM_ROTATE_180 = True              # True if the camera is mounted upside down (it is: checked 2026-11-29)
 CAM_MIRROR = False                 # flips the image left/right (only affects steering + saved images)
-TURN_INVERT = True                 # only used if the automatic steering check can't decide (matches the robot)
+TURN_INVERT = False                # only used if the automatic steering check can't decide (measured by steer 2026-11-29)
 FOLLOW_TARGET_CM = 25              # stop when the HC-SR04 reads closer than this
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
 PERSON_CLOSE_FRAC = 0.8            # ...or when a whole-body PERSON box fills this much of the frame width

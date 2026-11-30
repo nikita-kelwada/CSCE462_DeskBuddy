@@ -35,6 +35,9 @@
 
   "camera_backend": "picamera2",
   "vision_backend": "person",
+  "phone_score": 0.25,
+  "phone_grace_seconds": 8,
+  "phone_cooldown_seconds": 60,
   "camera_width": 640,
   "camera_height": 360,
   "camera_hz": 8,
@@ -42,7 +45,7 @@
   "camera_exposure_ev": 0.7,
   "camera_rotate_180": true,
   "camera_flip": false,
-  "turn_invert": true,
+  "turn_invert": false,
 
   "tap_backend": "mpu6050",
   "audio_backend": "cat",

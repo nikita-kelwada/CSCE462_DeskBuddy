@@ -131,8 +131,10 @@ with **YuNet** faces at half resolution as a close-up fallback and for the prese
 (`"vision_backend": "person"`). About 2 frames/s on a warm Pi 4.
 
 The camera on this robot is **mounted upside down**: `config.deskbuddy.json` sets
-`"camera_rotate_180": true` together with `"turn_invert": true` (rotating the image also swaps
-left/right, so the turn direction flips with it; change them together). Check orientation and
+`"camera_rotate_180": true`. With the image rotated, the measured turn direction is
+`"turn_invert": false` (`scripts/hardware/diagnostics.py steer`, 2026-11-29: person on the left ->
+wheels (-1, 1)). Rotating the image also swaps left/right, so if `camera_rotate_180` ever changes,
+re-run `steer` and update `turn_invert` with it. Check orientation and
 detection with the robot's real detector (stop the app first):
 
 ```sh
