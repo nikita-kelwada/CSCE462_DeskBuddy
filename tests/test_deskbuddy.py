@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 from deskbuddy.behaviors import Companion, State
 from deskbuddy.camera import Person
 from deskbuddy.config import Config, load_config
-from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS, DEAD_TURNS_WARN, STEER_RATE, TURN_POWER, AIM_X
+from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS, DEAD_TURNS_WARN, STEER_RATE, TURN_POWER, AIM_X, EDGE_BACKOFF_POWER
 from deskbuddy.motors import MockMotorDriver, MotorController, Motion, STOP
 from deskbuddy.safety import SafetyMonitor
 from deskbuddy.sensors import SensorReading
@@ -268,7 +268,7 @@ class FollowerTests(unittest.TestCase):
         self.f.update(person(0, .1), reading(1.0, .1), .1)                # driving
         m = self.f.update(person(0, .15), reading(1.0, .15), .15, front_edge=True)
         self.assertTrue(m.left < 0 and m.right < 0)
-        self.assertGreaterEqual(-m.left, TURN_POWER)                      # backs off with real push
+        self.assertAlmostEqual(-m.left, EDGE_BACKOFF_POWER)               # backs off at the edge power
 
     def test_turns_in_place_use_turn_power(self):
         self.f.start('follow', 0)
@@ -487,6 +487,43 @@ class FollowerTests(unittest.TestCase):
         self.assertNotEqual(self.f.update(seen, reading(.9, .1), .1), STOP)
         self.assertEqual(self.f.update(seen, reading(.2, .12), .12), STOP)
         self.assertFalse(self.f.active)
+
+    def test_back_edge_while_backing_away_moves_forward_off_it(self):
+        # 2026-12-01: a back edge gets the same reaction as a front edge, mirrored
+        self.f.start('retreat', 0)
+        m = self.f.update(person(0, .1), reading(.4, .1), .1)
+        self.assertTrue(m.left < 0 and m.right < 0)                       # backing away
+        m = self.f.update(person(0, .2), reading(.4, .2), .2, back_edge=True)
+        self.assertAlmostEqual(m.left, EDGE_BACKOFF_POWER)                # forward off it, same tick
+        self.assertAlmostEqual(m.right, EDGE_BACKOFF_POWER)
+        m = self.f.update(person(0, .5), reading(.4, .5), .5)              # sensor clear: keeps going
+        self.assertGreater(m.left, 0)
+        t = 2.0
+        self.assertEqual(self.f.update(person(0, t), reading(.4, t), t), STOP)   # then done, no more backing
+        self.assertFalse(self.f.active)
+
+    def test_front_edge_reverses_until_a_back_edge_then_stops(self):
+        self.f.start('come', 0)
+        self.f.update(person(0, .1), reading(1.0, .1), .1)                            # driving
+        m = self.f.update(person(0, .15), reading(1.0, .15), .15, front_edge=True)
+        self.assertTrue(m.left < 0 and m.right < 0)                                   # reversing
+        m = self.f.update(person(0, .6), reading(1.0, .6), .6)
+        self.assertTrue(m.left < 0 and m.right < 0)                                   # still reversing
+        m = self.f.update(person(0, .7), reading(1.0, .7), .7, back_edge=True)
+        self.assertEqual(m, STOP)                     # reached the back edge: stop (no bounce forward)
+
+    def test_back_edge_forward_move_lasts_half_a_second(self):
+        self.f.start('retreat', 0)
+        self.f.update(person(0, .1), reading(.4, .1), .1)
+        self.f.update(person(0, .2), reading(.4, .2), .2, back_edge=True)
+        self.assertGreater(self.f.update(person(0, .65), reading(.4, .65), .65).left, 0)   # 0.45 s in: moving
+        self.assertEqual(self.f.update(person(0, .75), reading(.4, .75), .75), STOP)       # 0.55 s: done
+
+    def test_back_edge_move_off_never_drives_into_the_user(self):
+        self.f.start('retreat', 0)
+        self.f.update(person(0, .1), reading(.4, .1), .1)
+        self.f.update(person(0, .2), reading(.4, .2), .2, back_edge=True)
+        self.assertEqual(self.f.update(person(0, .3), reading(.1, .3), .3), STOP)   # user right there
 
     def test_edge_cancels_turn_and_reverse_pulses(self):
         self.f.start('follow', 0)

@@ -117,6 +117,10 @@ class MotorController:
         # Edge reflex (edge_reflex_seconds): the cliff interrupt itself reverses off the edge instead
         # of only braking and waiting ~0.1 s for the follower's next update (it nearly fell, 2026-12-01).
         self.reflex_motion, self.reflex_until = STOP, -math.inf
+        # ...then the move-off (edge_backoff_* / edge_forward_seconds), exactly like scripts/edge_test.py:
+        # front edge -> keep reversing until a back edge or the time limit; back edge -> forward briefly.
+        # It lives here so EVERY movement gets it: follow, come, retreat, wiggle, phone check-in, manual.
+        self.escape_motion, self.escape_until = STOP, -math.inf
         self.driver.write(STOP)
 
     def blocked(self, motion):
@@ -141,19 +145,34 @@ class MotorController:
             self.front_edge, self.back_edge = bool(front), bool(back)
             reflex, power = self.config.edge_reflex_seconds, self.config.edge_reflex_power
             if reflex > 0 and not self.inhibited:
-                if now < self.reflex_until:
-                    pass                                                   # one reflex at a time: never bounce
+                if now < max(self.reflex_until, self.escape_until):
+                    pass                                                   # one at a time: never bounce
                 elif new_front and (out.left > 0 or out.right > 0):          # was driving into it
-                    self.reflex_motion, self.reflex_until = Motion(-power, -power), now + reflex
+                    self._start_reflex(-1, now + reflex, now + self.config.edge_backoff_seconds)
                 elif new_back and (out.left < 0 or out.right < 0):         # was backing into it
-                    self.reflex_motion, self.reflex_until = Motion(power, power), now + reflex
-                if now < self.reflex_until and not self.blocked(self.reflex_motion):
-                    self._write(self.reflex_motion)
+                    self._start_reflex(1, now + reflex, now + self.config.edge_forward_seconds)
+                motion = self._reflex_now(now)
+                if motion is not None and not self.blocked(motion):
+                    self._write(motion)
                     return
             if self.blocked(self.output):
-                self.reflex_until = -math.inf
+                # e.g. reversing off a front edge reached a back edge: squeezed between two, just stop
+                self.reflex_until = self.escape_until = -math.inf
                 self.output = STOP
                 self.driver.write(STOP)
+
+    def _start_reflex(self, direction, reflex_until, escape_until):
+        power, away = self.config.edge_reflex_power, self.config.edge_backoff_power
+        self.reflex_motion, self.reflex_until = Motion(direction * power, direction * power), reflex_until
+        self.escape_motion, self.escape_until = Motion(direction * away, direction * away), escape_until
+
+    def _reflex_now(self, now):
+        """The edge reflex / move-off motion that is running now, or None."""
+        if now < self.reflex_until:
+            return self.reflex_motion
+        if now < self.escape_until:
+            return self.escape_motion
+        return None
 
     def _write(self, output):
         try:
@@ -166,7 +185,7 @@ class MotorController:
     def emergency_stop(self):
         with self.lock:
             self.inhibited = True
-            self.reflex_until = -math.inf
+            self.reflex_until = self.escape_until = -math.inf
             self.output = STOP
             self.driver.write(STOP)
 
@@ -189,9 +208,12 @@ class MotorController:
             near_back = self.back_edge or mono < self.back_hold_until
             escaping = ((near_front and motion.left < 0 and motion.right < 0) or
                         (near_back and motion.left > 0 and motion.right > 0))
-            if not self.inhibited and mono < self.reflex_until and not self.blocked(self.reflex_motion):
-                self._write(self.reflex_motion)  # edge reflex still running: nothing overrides it
-                return
+            running = None if self.inhibited else self._reflex_now(mono)
+            if running is not None:
+                if not self.blocked(running):
+                    self._write(running)         # edge reflex / move-off still running: nothing overrides it
+                    return
+                self.reflex_until = self.escape_until = -math.inf   # reached the other edge: stop
             if self.inhibited or self.blocked(motion) or (motion == STOP and not decel):
                 output = STOP                    # safety stops (and stops without a decel ramp) are instant
             elif escaping:

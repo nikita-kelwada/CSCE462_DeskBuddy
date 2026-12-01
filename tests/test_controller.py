@@ -491,6 +491,52 @@ class EdgeHoldAndRampTests(unittest.TestCase):
         m.set_edges(False, True)                        # backed onto a rear edge
         self.assertEqual(m.output, STOP)
 
+    def escape(self):
+        return self.make(acceleration=100, edge_reflex_seconds=0.2, edge_reflex_power=0.8,
+                         edge_backoff_seconds=1.0, edge_forward_seconds=0.5, edge_backoff_power=0.7,
+                         edge_hold_seconds=1.0)
+
+    def test_front_edge_full_sequence_for_any_movement(self):
+        # 2026-12-01: the edge test's sequence for EVERY move (manual drive, wiggle, ...): jump back,
+        # then keep reversing at 0.7 even though the caller still asks to go forward / stop
+        import time
+        m = self.escape()
+        m.command(Motion(.55, .55), 0.05)
+        m.set_edges(True, False)
+        self.assertEqual(m.output, Motion(-.8, -.8))                  # jump
+        m.set_edges(False, False)
+        m.reflex_until = 0                                            # jump over
+        m.command(Motion(.7, .7), time.monotonic())                   # e.g. manual forward still held
+        self.assertEqual(m.output, Motion(-.7, -.7))                  # still backing off
+        m.command(STOP, time.monotonic())
+        self.assertEqual(m.output, Motion(-.7, -.7))
+        m.escape_until = 0                                            # 1 s over
+        m.command(STOP, time.monotonic())
+        self.assertEqual(m.output, STOP)
+
+    def test_front_back_off_stops_at_a_back_edge(self):
+        m = self.escape()
+        m.command(Motion(.55, .55), 0.05)
+        m.set_edges(True, False)
+        m.set_edges(False, False)
+        m.reflex_until = 0
+        m.set_edges(False, True)                                      # reversed onto the far edge
+        self.assertEqual(m.output, STOP)                              # stop: no bounce forward
+        import time
+        m.command(Motion(-.7, -.7), time.monotonic())
+        self.assertEqual(m.output, STOP)
+
+    def test_back_edge_moves_forward_for_half_a_second(self):
+        import time
+        m = self.escape()
+        m.command(Motion(-.55, -.55), 0.05)
+        m.set_edges(False, True)
+        self.assertEqual(m.output, Motion(.8, .8))
+        self.assertAlmostEqual(m.escape_until - m.reflex_until, 0.3, places=2)   # 0.5 s total
+        m.reflex_until = 0
+        m.command(STOP, time.monotonic())
+        self.assertEqual(m.output, Motion(.7, .7))
+
     def test_emergency_stop_cancels_the_reflex(self):
         m = self.make(acceleration=100, edge_reflex_seconds=0.3)
         m.command(Motion(.5, .5), 0.05)

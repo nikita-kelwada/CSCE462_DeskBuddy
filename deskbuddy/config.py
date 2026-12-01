@@ -28,6 +28,9 @@ class Config:
     deceleration: float = 0.0  # >0: normal slow-downs/stops ramp at this rate (per s); 0 = instant. Safety stops are always instant
     edge_reflex_seconds: float = 0.0  # front edge while driving forward: reverse at once, from the cliff interrupt
     edge_reflex_power: float = 0.8     # ...at this power (back edge while reversing: drive forward)
+    edge_backoff_seconds: float = 0.0  # front edge: after the reflex keep reversing until a back edge, up to this long
+    edge_forward_seconds: float = 0.0  # back edge: after the reflex keep moving forward this long in total
+    edge_backoff_power: float = 0.7    # power for that move-off (0 seconds = reflex only)
     edge_hold_seconds: float = 0.0  # keep blocking toward an edge this long after the cliff sensor clears (flicker at the lip)
     center_deadband: float = 0.18
     smoothing: float = 0.4
@@ -258,7 +261,7 @@ class Config:
             raise ValueError('Study time goal must be between 0 and 86400 seconds')
         if self.focus_goal_seconds and math.ceil(self.focus_goal_seconds / (self.focus_seconds + self.break_seconds)) > 100:
             raise ValueError('Study time goal needs more than 100 cycles')
-        for name, high in (('min_duty', 0.95), ('kick_seconds', 0.5), ('deceleration', 100), ('edge_hold_seconds', 5), ('edge_reflex_seconds', 2), ('edge_reflex_power', 1)):
+        for name, high in (('min_duty', 0.95), ('kick_seconds', 0.5), ('deceleration', 100), ('edge_hold_seconds', 5), ('edge_reflex_seconds', 2), ('edge_reflex_power', 1), ('edge_backoff_seconds', 5), ('edge_forward_seconds', 5), ('edge_backoff_power', 1)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= high:
                 raise ValueError(f'{name} must be in [0, {high}]')

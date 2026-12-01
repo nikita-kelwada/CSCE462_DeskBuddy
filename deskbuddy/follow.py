@@ -69,7 +69,11 @@ AIM_X = 0.25             # before driving: turn in place until the person is wit
                          # Measured on the robot: one wheel alone can't pivot it (curving left it stuck).
 LOST_TIMEOUT = 1.5       # s without detection before searching
 LOST_NEAR_M = 0.60       # lost them up close: something this near ahead = it's them
-EDGE_BACKOFF = 0.80      # s to reverse after a front edge
+EDGE_BACKOFF = 1.0       # (config edge_backoff_seconds overrides) front edge: reverse until the back sensors see an edge, or this long at most
+                         # (no wheel sensor = no real 'stuck' check: the time cap is the backstop)
+BACK_EDGE_FORWARD = 0.5  # (config edge_forward_seconds overrides) back edge: move forward off it this long in total
+EDGE_SQUEEZE = 1.5       # a back edge this soon after a front edge = squeezed between two: just stop
+EDGE_BACKOFF_POWER = 0.7  # power while backing off an edge (config edge_backoff_power; was TURN_POWER 0.75)
 EDGE_STUCK_COUNT = 6     # this many front edges within 5 s = stuck
 EDGE_MOVE_GUARD = 10     # s after a front edge with no celebration wiggle (it fell off doing one)
 EDGE_FIND_TIMEOUT = 20   # s to look for the person after an edge
@@ -110,6 +114,8 @@ class Follower:
         self.edge_times = []
         self.edge_handled = False
         self.edge_latched = False  # a front edge was seen while moving forward: back off next
+        self.back_handled = False  # this back edge already got its forward move-off
+        self.retreat_done = False  # retreat hit a back edge: finish after the move-off
         self.peek = []              # start-up wiggle steps still to do
         self.last_x = 0.0           # where the person was last seen in the image
         self.lost_turned = False    # already turned toward where they vanished
@@ -126,6 +132,7 @@ class Follower:
         self.stay, self.stay_since = None, now
         self.edge_times, self.edge_handled = [], False
         self.edge_latched = False
+        self.back_handled = self.retreat_done = False
         self.approached = self.driving = False
         self.drive_motion = STOP
         self.pulse_until = self.settle_until = now
@@ -227,8 +234,21 @@ class Follower:
         self.events.append(('edge', 'Desk edge ahead: backing off.'))
         self.stay, self.stay_since = 'edge', now
         self.status = 'edge'
-        s = max(self.config.follow_speed, TURN_POWER)
-        return self._pulse(Motion(-s, -s), EDGE_BACKOFF, FACE_SETTLE, now)
+        s = self.config.edge_backoff_power
+        return self._pulse(Motion(-s, -s), self.config.edge_backoff_seconds or EDGE_BACKOFF, FACE_SETTLE, now)
+
+    def _forward_off(self, now):
+        """Back edge while reversing: the mirror of _back_off. The motor reflex already jumped forward
+        (edge_reflex_*); keep moving forward off the edge for BACK_EDGE_FORWARD s in total."""
+        self.back_handled = True
+        self.driving = False
+        self.queue.clear()
+        if self.mission == 'retreat':
+            self.retreat_done = True             # then stop backing away
+        self.events.append(('edge', 'Desk edge behind: moving forward.'))
+        self.status = 'edge behind'
+        s = self.config.edge_backoff_power
+        return self._pulse(Motion(s, s), self.config.edge_forward_seconds or BACK_EDGE_FORWARD, FACE_SETTLE, now)
 
     def _toward(self, x):
         """Wheel command that turns toward a person at image offset x."""
@@ -273,6 +293,14 @@ class Follower:
         # Recheck safety on EVERY control tick, including during pulses and
         # between camera frames. A new range sample must stop an old drive command.
         current = self.pulse_motion if now < self.pulse_until else self.drive_motion if self.driving else STOP
+        if not back_edge:
+            self.back_handled = False
+        just_left_front = bool(self.edge_times) and now - self.edge_times[-1] < EDGE_SQUEEZE
+        if (back_edge and not front_edge and not self.back_handled and not just_left_front
+                and (current.left < 0 or current.right < 0)):
+            # Same as a front edge, mirrored (2026-12-01): move forward off it on this very tick.
+            # Not while backing off a front edge: squeezed between two edges it just stops.
+            return self._forward_off(now)
         blocked = ((front_edge and (current.left > 0 or current.right > 0)) or
                    (back_edge and (current.left < 0 or current.right < 0)))
         if blocked or (front_edge and back_edge):
@@ -299,6 +327,8 @@ class Follower:
             if current.left > 0 and current.right > 0 and reading.distance_m <= self.config.follow_target_m:
                 self.driving = False
                 self.pulse_until = self.settle_until = now
+                if self.mission == 'retreat':
+                    return STOP                  # moving off a back edge: never run into the user
                 self.stay, self.stay_since = 'reached', now
                 self.status = 'reached you'
                 if self.mission == 'come':
@@ -448,7 +478,7 @@ class Follower:
 
     def _retreat(self, reading, now, back_edge):
         """Back straight away from the user (the sonar faces them) so the robot isn't in their space."""
-        if back_edge:
+        if back_edge or self.retreat_done:
             self._finish('retreated', 'Backed away as far as the desk edge allows.')
             return STOP
         if now - self.retreat_started >= self.config.retreat_max_seconds:

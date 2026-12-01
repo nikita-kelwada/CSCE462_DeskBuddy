@@ -100,7 +100,7 @@ FOLLOW_TARGET_CM = 15              # stop when the HC-SR04 reads closer than thi
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
 PERSON_CLOSE_FRAC = 0.9            # ...or when a whole-body PERSON box fills this much of the frame width
 CENTER_DEADBAND = 0.35             # detect mode only: LEFT / CENTER / RIGHT labels
-FOLLOW_SPEED = 0.5                 # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
+FOLLOW_SPEED = 0.55                # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
 KICK_TIME = 0.0                    # s of full power at the start of each move (0: the AA pack needs no kick and it jerked)
                                    #   (0.12 was too short on the weak 5 V motor supply)
 TURN_PULSE = 0.30                  # s per steering nudge when the person is at the image edge
@@ -152,9 +152,12 @@ TURN_POWER = 0.75                  # turns in place and edge back-offs need more
 TURN_SLOWDOWN = 0.3                # forward speed drops by up to this fraction while curving, so the turn wins
 LOST_TURN_X = 0.3                  # lost them while driving, last seen this far off-centre: turn that way at once
 MIN_DUTY = 0.30                    # wheel power below this stalls the motor, so it's treated as stopped
-EDGE_BACKOFF = 0.80                # s to reverse after a front edge (longer = backs up further)
-EDGE_REFLEX_TIME = 0.35            # the cliff callback itself reverses this long, at once (no waiting
+EDGE_BACKOFF = 1.0                 # front edge: reverse until a back edge is seen, or this long at most
+BACK_EDGE_FORWARD = 0.5            # back edge: move forward off it this long in total
+EDGE_SQUEEZE = 1.5                 # back edge this soon after a front edge = squeezed: just stop
+EDGE_REFLEX_TIME = 0.2             # the cliff callback itself reverses this long, at once (no waiting
 EDGE_REFLEX_POWER = 0.8            #  for the main loop: braking then reversing ~0.15 s later nearly fell)
+EDGE_BACKOFF_POWER = 0.7           # power while backing off an edge after the reflex
 LOST_TIMEOUT = 1.5                 # s without a detection before searching
 SEARCH = True                      # turn in small steps to look for someone when nobody is seen
 FOLLOW_SECONDS = 120               # follow mode stops itself after this
@@ -226,6 +229,7 @@ class Drive:
         self.right = (PWMOutputDevice(IN3, frequency=500), PWMOutputDevice(IN4, frequency=500))
         self.lock = threading.Lock()   # sensor callbacks and the main loop both touch the motors
         self.reflex_until = 0.0        # edge reflex running: every other move/brake is ignored until then
+        self.last_lr = (0, 0)          # last wheel directions sent: is it backing up right now?
 
     def in_reflex(self):
         return time.monotonic() < self.reflex_until
@@ -260,6 +264,7 @@ class Drive:
         # Trims are only for driving straight. Turning in place (wheels opposite) takes the most
         # torque, so both wheels get full power: trimmed pivots just hummed on the 5 V supply.
         pivot = left * right < 0
+        self.last_lr = (left, right) if speed else (0, 0)
         with self.lock:
             self._set(self.left, left, LEFT_INVERT, 1.0 if pivot else LEFT_TRIM)
             self._set(self.right, right, RIGHT_INVERT, 1.0 if pivot else RIGHT_TRIM)
@@ -275,6 +280,7 @@ class Drive:
             return 0.0 if p < MIN_DUTY else min(1.0, p)
 
         pivot = left * right < 0                    # turning in place: no trim (see move())
+        self.last_lr = (left, right) if speed else (0, 0)
         with self.lock:
             for pins, w, inv, trim in ((self.left, left, LEFT_INVERT, 1.0 if pivot else LEFT_TRIM),
                                        (self.right, right, RIGHT_INVERT, 1.0 if pivot else RIGHT_TRIM)):
@@ -290,6 +296,7 @@ class Drive:
             self.cancel_reflex()
         elif self.in_reflex():
             return
+        self.last_lr = (0, 0)
         with self.lock:
             for p in (*self.left, *self.right):
                 p.on()
@@ -1103,6 +1110,8 @@ def run_follow():
     hc = DistanceSensor(echo=HC_ECHO, trigger=HC_TRIG, max_distance=2.0)
 
     front_hit = threading.Event()
+    back_hit = threading.Event()
+    front_at = [-1e9]                               # when the last front edge fired
 
     # Safety first: these brake the instant a sensor sees an edge, whatever the main loop is doing.
     def on_front_edge():
@@ -1110,15 +1119,23 @@ def run_follow():
             d.brake(force=True)                     # edges front and back: lifted, just stop
         else:
             d.reflex(-1, -1)                        # reverse off it this instant
+        front_at[0] = time.monotonic()
         front_hit.set()
 
     def on_back_edge():
-        d.brake(force=True)                         # also ends a reverse reflex that reached a back edge
+        if f.edge:
+            d.brake(force=True)                     # edges front and back: lifted, just stop
+        elif (d.last_lr[0] < 0 and d.last_lr[1] < 0 and not d.in_reflex()
+              and time.monotonic() - front_at[0] > EDGE_SQUEEZE):   # not squeezed between two edges
+            d.reflex(1, 1)                          # was backing into it: forward off it this instant
+            back_hit.set()                          #  (same as a front edge, mirrored)
+        else:
+            d.brake(force=True)                     # e.g. a front-edge reverse that reached a back edge
 
     f.on_edge(on_front_edge)
     b.on_edge(on_back_edge)
 
-    def pulse(l, r, seconds):
+    def pulse(l, r, seconds, power=None):
         """Move briefly then brake - the camera gets a still frame and edges get re-checked."""
         if (l > 0 or r > 0) and f.edge:
             return
@@ -1128,8 +1145,13 @@ def run_follow():
         time.sleep(min(KICK_TIME, seconds))
         if seconds > KICK_TIME:
             # driving forward: follow speed; turning in place / backing off an edge: more push
-            d.move(l, r, speed=FOLLOW_SPEED if (l > 0 and r > 0) else max(FOLLOW_SPEED, TURN_POWER))
-            time.sleep(seconds - KICK_TIME)
+            d.move(l, r, speed=power if power is not None else FOLLOW_SPEED if (l > 0 and r > 0)
+                   else EDGE_BACKOFF_POWER if (l < 0 and r < 0) else max(FOLLOW_SPEED, TURN_POWER))
+            end = time.monotonic() + seconds - KICK_TIME
+            while time.monotonic() < end:           # stop early at an edge in the direction it's moving
+                if (l < 0 and r < 0 and (b.edge or back_hit.is_set())) or (l > 0 and r > 0 and f.edge):
+                    break
+                time.sleep(0.01)
         d.brake()
 
     last_seen = 0.0
@@ -1198,6 +1220,16 @@ def run_follow():
                 status = "LIFTED"
                 print(f"{status:9s}{'':45s}", end="\r", flush=True)
                 time.sleep(0.1)
+                continue
+
+            if back_hit.is_set():
+                back_hit.clear()
+                print(f"\n[back edge] sensors front L,R={f.raw()} back L,R={b.raw()} -> forward off it")
+                while d.in_reflex():                  # the cliff callback is already moving it forward
+                    time.sleep(0.01)
+                pulse(1, 1, max(0.0, BACK_EDGE_FORWARD - EDGE_REFLEX_TIME), power=EDGE_BACKOFF_POWER)
+                driving = False
+                moved = True
                 continue
 
             if front_hit.is_set():
