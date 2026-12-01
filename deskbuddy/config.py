@@ -35,6 +35,9 @@ class Config:
     center_deadband: float = 0.18
     smoothing: float = 0.4
     audio_volume: float = 0.35
+    lofi_dir: str = 'assets/lofi'     # lofi focus music on the robot speaker (deskbuddy/lofi.py)
+    lofi_volume: float = 0.85         # lofi plays at this fraction of the web volume slider (audio_volume)
+    lofi_sound_gap: float = 1.5       # s of silence before and after a cat sound while lofi plays
     task_xp: int = 20  # configurable display-event amounts, not a persistent XP ledger
     habit_xp: int = 15
     focus_seconds: float = 25 * 60
@@ -155,6 +158,12 @@ class Config:
         for name in ('task_xp','habit_xp'):
             if type(getattr(self,name)) is not int or not 1 <= getattr(self,name) <= 1_000_000:
                 raise ValueError(f'{name} must be an integer from 1 to 1000000')
+        if (isinstance(self.lofi_sound_gap, bool) or not isinstance(self.lofi_sound_gap, (int, float))
+                or not math.isfinite(self.lofi_sound_gap) or not 0 <= self.lofi_sound_gap <= 10):
+            raise ValueError('lofi_sound_gap must be from 0 to 10 seconds')
+        if (isinstance(self.lofi_volume, bool) or not isinstance(self.lofi_volume, (int, float))
+                or not math.isfinite(self.lofi_volume) or not 0 <= self.lofi_volume <= 1):
+            raise ValueError('lofi_volume must be from 0 to 1')
         if (isinstance(self.audio_volume, bool) or not isinstance(self.audio_volume, (int, float))
                 or not math.isfinite(self.audio_volume) or not 0 <= self.audio_volume <= 1):
             raise ValueError('audio_volume must be in [0, 1]')

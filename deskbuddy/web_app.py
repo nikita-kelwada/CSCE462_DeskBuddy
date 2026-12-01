@@ -1,7 +1,5 @@
 """Local productivity dashboard and robot API. No third-party web dependencies."""
 import argparse
-import hashlib
-import hmac
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -95,6 +93,8 @@ class Dashboard:
                 self.app.water_enabled = bool(value)
             elif key == 'follow_enabled':
                 self.app.follow = bool(value)
+            elif key == 'lofi_enabled' and self.app.lofi is not None:
+                self.app.lofi.enabled = bool(value)
         self.thread = threading.Thread(target=self._run, name='dashboard-control', daemon=True)
         self.app.companion.avatar_id = self.rewards.snapshot()["equipped"]
         self._restore_session()
@@ -349,6 +349,7 @@ class Dashboard:
                               'camera_events': a.camera.detection_events() if hasattr(a.camera, 'detection_events') else [],
                               'drive_limit': a.config.forward_speed,
                               'wheel_speed_limit': a.motors.speed_limit,
+                              'lofi': a.lofi.status() if a.lofi is not None else {'enabled': False, 'available': False},
                               'wheel_speed_level': next(i + 1 for i, value in enumerate(WHEEL_SPEED_LEVELS)
                                                         if value == a.motors.speed_limit),
                               'manual_active': now < a.manual_until,
@@ -382,6 +383,17 @@ class Dashboard:
                 # Old clients cannot override it by sending a speed field.
                 a.drive(direction, now, min(a.config.forward_speed, a.config.reverse_speed, a.config.turn_speed))
                 self.drive_owner = None if direction == 'stop' else client
+            elif path == '/api/lofi':
+                # Lofi on the robot speaker (deskbuddy/lofi.py): on/off, saved like the other settings
+                if a.lofi is None:
+                    raise ValueError('Lo-fi needs the robot app started with sound.')
+                enabled = data.get('enabled')
+                if type(enabled) is not bool:
+                    raise ValueError('enabled must be true or false')
+                a.lofi.enabled = enabled
+                self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_enabled', int(enabled)))
+                self.db.commit()
+                a.notify('settings', 'Lo-fi on.' if enabled else 'Lo-fi off.')
             elif path == '/api/movement':
                 level = data.get('wheel_speed_level')
                 if type(level) is not int or not 1 <= level <= len(WHEEL_SPEED_LEVELS):
@@ -783,7 +795,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', cookie)
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' https://azurecloud.pvtwebs.com; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -811,15 +823,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, {'error': 'Pair this phone using the code shown on the robot screen.'})
         if path == '/api/state':
             return self.send(200, self.server.dashboard.snapshot())
-        if path == '/api/lofi-stream':
-            timestamp = str(int(time.time()))
-            # The Lilo-Fi player signs with TextEncoder(streamKey), i.e. UTF-8 bytes
-            # of the key string. Decoding it as hex produces an invalid stream signature.
-            key = '8007b54e4f870c49595590e095478e63'.encode('utf-8')
-            signature = hmac.new(key, timestamp.encode(), hashlib.sha256).hexdigest()
-            stream = ('https://azurecloud.pvtwebs.com/listen/lilo/main-czk-xlf-qzv'
-                      f'?t={timestamp}&s={signature}')
-            return self.send(200, {'url': stream})
         if path == '/api/camera.jpg':
             camera = self.server.dashboard.app.camera
             frame = camera.preview() if hasattr(camera, 'preview') else None

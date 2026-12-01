@@ -90,7 +90,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/timer', {'action':'start'}, token=False)[0], 403)
         self.assertEqual(self.request('POST', '/api/timer', {'action':'start'}, origin='https://example.com')[0], 403)
         self.assertEqual(self.request('GET', '/../../config.py')[0], 404)
-        self.assertEqual(self.request('GET', '/api/camera.jpg')[0], 404)
+        self.assertEqual(self.request('GET', '/api/camera.jpg')[0], 503)   # live view: no frame in simulation
         self.assertEqual(self.request('POST', '/api/settings', {'focus_seconds':float('nan'), 'break_seconds':5})[0], 400)
 
     def test_tasks_and_settings_survive_restart(self):

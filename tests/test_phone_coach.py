@@ -176,7 +176,8 @@ class PhoneCoachTests(unittest.TestCase):
 
 class PhoneEpisodeTests(unittest.TestCase):
     def setUp(self):
-        self.coach = PhoneCoach(Config())
+        # These episode timings were written for a 60 s quiet period; the default is 10 s since 2c39b2d.
+        self.coach = PhoneCoach(Config(phone_cooldown_seconds=60))
         self.coach.enabled = self.coach.allow_approach = True
 
     def observe(self, t, phone=True, **changes):

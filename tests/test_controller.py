@@ -248,7 +248,8 @@ class BehaviorTests(unittest.TestCase):
         self.pet.update(False, end)
         self.assertEqual(self.pet.state, State.IDLE)
         sounds = self.pet.drain_sounds()
-        self.assertEqual(sounds[0], 'celebration')
+        self.assertEqual(sounds[0], 'greeting')                    # focus start (upbeat cue since a39e063)
+        self.assertIn('celebration', sounds)
         self.assertIn('break_alert', sounds)
         self.assertEqual(sounds[-1], 'break_over')
 
@@ -438,7 +439,7 @@ class EdgeHoldAndRampTests(unittest.TestCase):
         m = self.make(acceleration=2.0, deceleration=4.0)
         m.set_edges(True, False)
         m.command(Motion(-.75, -.75), 0.05)
-        self.assertAlmostEqual(m.output.left, -.75)        # full reverse at once, not ramped
+        self.assertAlmostEqual(m.output.left, -m.speed_limit)   # at once (not ramped), capped by the wheel speed level
 
     def test_deceleration_ramps_normal_stops_but_edges_stop_instantly(self):
         m = self.make(acceleration=100, deceleration=4.0)

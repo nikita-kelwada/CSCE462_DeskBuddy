@@ -31,6 +31,7 @@ class Application:
         self.live_camera = hardware or live_camera
         self.shutdown_event = threading.Event()
         self.motors = self.sensors = self.ranges = self.camera = self.safety = self.display = self.audio = None
+        self.lofi = None
         self.manual = STOP
         self.manual_until = 0.0
         self.follow = config.follow_enabled
@@ -63,6 +64,11 @@ class Application:
         self.started_at = time.monotonic()   # the cat sleeps at startup until a person or a tap wakes it
         self.presence_trace = None
         self.last_moving = -math.inf
+        # Cat sounds during lofi: music pauses, a short silence, then the sound, then the music
+        # again after another short silence, so the cat never sounds like part of the song.
+        self.held_sounds = []         # cat sounds waiting for the silence before them
+        self.sounds_at = 0.0          # when the held sounds may play
+        self.lofi_resume_at = 0.0     # music stays paused until then (silence after the sound)
         try:
             if not hardware:
                 driver = MockMotorDriver()
@@ -88,6 +94,9 @@ class Application:
                 self.display = Display(config)
             self.audio = Audio(not mute and (not headless or sound_in_headless), volume=config.audio_volume,
                                backend=config.audio_backend, device=config.audio_device)
+            if hardware and not mute and (not headless or sound_in_headless):
+                from .lofi import LofiPlayer
+                self.lofi = LofiPlayer(config)       # lofi focus music on the robot speaker
             # Brake the instant a cliff sensor fires, not at the next safety poll.
             self.sensors.on_edge = self.safety.on_edge
             if hasattr(self.sensors, 'set_tap_mute'):
@@ -592,8 +601,25 @@ class Application:
         if hasattr(self.camera, 'phone_scan'):
             self.camera.phone_scan = (self.phone_coach.active(now) and not self.motors.inhibited
                                       and now-self.last_moving >= self.phone_coach.SETTLE_SECONDS)
-        for sound in self.companion.drain_sounds():
+        sounds = self.companion.drain_sounds()
+        gap = self.config.lofi_sound_gap
+        if sounds and self.lofi is not None and gap > 0 and (self.held_sounds or self.lofi.audible):
+            # lofi is playing: pause it now and play the cat sound after a moment of silence
+            if not self.held_sounds:
+                self.sounds_at = now + gap
+            self.held_sounds += sounds
+            sounds = []
+        if self.held_sounds and now >= self.sounds_at:
+            sounds, self.held_sounds = self.held_sounds, []
+        for sound in sounds:
             self.audio.play(sound)
+        if self.lofi is not None:
+            # Lofi: only during unpaused focus; silent around every cat sound.
+            focusing = (self.companion.state == State.FOCUS and self.companion.timer.paused_remaining is None)
+            if self.audio.playing():
+                self.lofi_resume_at = now + gap
+            quiet = bool(self.held_sounds) or self.audio.playing() or now < self.lofi_resume_at
+            self.lofi.update(focusing, quiet=quiet)
         if self.display and render_display:
             self.display.render(self.companion, now, self.safety.reason, hint=self.current_hint(now))
         if now - self.last_status >= 1:
@@ -662,6 +688,7 @@ class Application:
             cleanup(self.sensors)
         elif range_stopped is False:
             log.error('Range driver blocked; leaving its resources to process teardown')
+        cleanup(self.lofi)
         cleanup(self.audio)
         cleanup(self.display)
         cleanup(self.motors)

@@ -205,13 +205,13 @@ class MotorController:
 
     def command(self, motion, now):
         with self.lock:
+            values = (motion.left, motion.right)
+            if any(not math.isfinite(v) or abs(v) > 1 for v in values):   # check BEFORE clamping:
+                self.emergency_stop()                                      # a NaN must stop, not clamp
+                raise ValueError('Invalid motor command')
             # One dashboard limit applies equally to manual and autonomous wheel commands.
             motion = Motion(max(-self.speed_limit, min(self.speed_limit, motion.left)),
                             max(-self.speed_limit, min(self.speed_limit, motion.right)))
-            values = (motion.left, motion.right)
-            if any(not math.isfinite(v) or abs(v) > 1 for v in values):
-                self.emergency_stop()
-                raise ValueError('Invalid motor command')
             dt = min(max(0, now - self.last_update), 0.1)
             self.last_update = self.last_command = now
             decel = self.config.deceleration
