@@ -1,0 +1,329 @@
+SLIDE 1
+
+Slide Title
+DeskBuddy: A Physical Study Companion
+
+Slide Content
+CSCE 462 | Group 9
+Oluwaferanmi Sam-Olowu and Nikita Kelwada
+
+Pomodoro structure + Tamagotchi-inspired personalization
+
+- Digital distractions: reduce repeated phone interaction.
+- Passive notifications: add movement, sound, and touch.
+- Limited engagement: connect completed work to a customizable pet.
+
+Physical companionship | Accountability | Care and progression
+
+Speaker Notes
+DeskBuddy is a mobile study companion for a personal desk. We wanted to bring a productivity routine into a physical object that can notice a user, respond to a tap, communicate through an animated cat, and approach at appropriate moments.
+
+The motivation has three parts. Checking a phone-based timer can put the user back beside messages and entertainment. A notification alone is easy to ignore. And a countdown provides very little personal connection or progression. DeskBuddy combines structured study sessions with a pet that responds to interactions and can be customized using earned XP.
+
+The browser is still useful for setup, tasks, and customization. The goal is to reduce repeated phone checking, not to claim that the system never uses a phone. Physical taps handle important session transitions. We are also not claiming a scientifically demonstrated productivity improvement or an ability to measure concentration. What we built is a physical interaction and accountability system intended for study desks, dorm rooms, and home offices.
+
+Recommended Visuals
+Use a large photograph of the completed prototype with its cat visible. If a completed-prototype photograph is unavailable, use the isometric CAD render on page 6 of DeskBuddy_FinalReport.docx.pdf and label it as CAD. A small inset of cats/gifs/21_equipped_black_focus.gif can connect the physical prototype to the study interaction. Avoid stock productivity images.
+
+
+SLIDE 2
+
+Slide Title
+Mechanical Design That Supports Sensing and Motion
+
+Slide Content
+- Five custom Onshape parts, fabricated by 3D printing.
+- Fixed mounts replaced by removable electronics shelves.
+- Motors moved inside to resolve wheel and caster clearance.
+- Component redistribution and revised shaft openings improved wheel loading.
+- Sensor views, access openings, and a front-facing display shaped the enclosure.
+
+Speaker Notes
+The physical design was not just a container for the electronics. It affected whether the robot could move correctly and whether its sensors could observe the environment.
+
+We designed five printed components: a lower enclosure, two removable hardware shelves, a lid, and the upper display enclosure. Our first design used fixed mounting structures. Once we assembled the actual parts, those mounts made it difficult to adjust positions and redistribute weight. The revised open interior and removable shelves gave us access to the electronics and room to change the layout.
+
+The drivetrain also required physical iteration. Mounting the motors underneath initially produced a clearance mismatch with the caster. Moving the motors inside addressed that problem, but uneven loading still affected the wheels. We rearranged components and manually moved the shaft openings farther back using a Dremel. These changes came from assembly and driving trials, rather than CAD appearance alone.
+
+The camera, ultrasonic sensor, and speaker need unobstructed openings. The downward-facing cliff sensors must detect missing support before the wheels reach an unsafe position. The vertical display faces the user directly. This connects mechanical placement to sensing coverage, traction, stability, and serviceability.
+
+Recommended Visuals
+Compare the initial fixed-mount enclosure photographs on report page 4 with the exploded CAD and internal layout on page 6. Label only the important changes: removable shelves, internal motors, caster clearance, and sensor positions. Add a photograph of the actual modified shaft openings if available. Use the report's CAD as design evidence, not as proof that every as-built position exactly matches the model. No enclosure dimensions or print material are specified in the supplied evidence.
+
+
+SLIDE 3
+
+Slide Title
+Electrical Integration: Power, Signals, and Physical Feedback
+
+Slide Content
+- Raspberry Pi 3B+ coordinates complementary sensing and interaction.
+- L298N separates motor actuation from logic-level control.
+- Motor starting torque and driver losses affect usable movement.
+- Ultrasonic Echo requires 5 V to 3.3 V signal reduction.
+- Shared ground reference and accessible distribution support integration.
+
+Speaker Notes
+The hardware combines different kinds of evidence. The camera provides a person's position in the image. Ultrasound provides forward object distance. Four reflectance sensors indicate whether desk support is present at the corners. The accelerometer provides physical interaction events. These signals have different limitations, so they serve different roles instead of being treated as interchangeable measurements.
+
+Ultrasonic ranging uses the sound's round-trip time, so distance is approximately the speed of sound multiplied by elapsed time, divided by two. It measures an object ahead, not the identity of that object. Electrically, the sensor's Echo signal must be reduced before reaching the Pi. The documented divider uses a 1-kilohm series resistor and a 2-kilohm resistor to ground, giving approximately two-thirds of the Echo voltage, or about 3.3 V from a nominal 5 V signal.
+
+Motor integration introduced a separate power problem. Starting and pivoting need enough torque to overcome friction, while the driver reduces the voltage available to the motors. Our troubleshooting documented weak starts and turns under the available supply conditions. We therefore treated power delivery, mechanical loading, and software drive effort as a coupled problem. A PWM command alone does not prove that a wheel moved.
+
+The prototype uses an onboard power bank and breadboard distribution. We do not claim a measured battery runtime, motor-current budget, or independently verified supply branching from the repository. Those are different claims from the report's demonstrated standalone operation.
+
+Recommended Visuals
+Use the report's page 6 internal layout, cropped to the controller, motor driver, power bank, and distribution area. Add a small simplified divider excerpt from the circuit diagram on page 8. Keep the full pin-level schematic in the report; the slide should emphasize power and signal boundaries rather than unreadable wiring labels.
+
+
+SLIDE 4
+
+Slide Title
+Concurrent Architecture With an Independent Safety Path
+
+Slide Content
+Camera, range, and tap workers -> timestamped observations
+Behavior and motion planning -> requested wheel commands
+Independent safety monitoring -> permitted motor output
+
+- Slow perception does not block sensor acquisition.
+- Old observations are rejected, not queued indefinitely.
+- Timers, display, audio, and web controls remain responsive.
+
+Speaker Notes
+Our main software problem was coordinating operations with very different timing requirements. Neural inference and camera acquisition can take much longer than reading a cliff sensor. A blocked ranging operation or a slow browser request should not determine when the robot notices an unsafe condition.
+
+We separated vision, distance acquisition, tap processing, and safety monitoring into concurrent workers. The behavior controller consumes the latest available observations, including their timestamps and validity. It does not process an accumulated queue of old camera frames. Acquisition timestamps represent when sampling started, so a delayed operation cannot make old data appear fresh merely by finishing late.
+
+The behavior logic decides what the companion should do, while the motion planner requests wheel commands. Those commands still pass through a shared motor controller. Safety can inhibit that output independently of the active animation, timer, or movement mission. The behavior loop also checks whether the safety worker has stopped updating.
+
+The display is updated separately on its main thread, and browser requests share synchronized access to controller state. We used existing libraries for device access, inference, rendering, and storage. Our contribution is the coordination, state logic, observation handling, movement decisions, and fault behavior around them. These are software layers on one Pi, not a separate safety microcontroller or a hard real-time guarantee.
+
+Recommended Visuals
+Adapt the software architecture diagram on report page 8. Use functional labels rather than module filenames. Make the safety-to-motor-output path visually distinct from the behavior-to-motion-request path. Show the browser as a control client and the database as persistent state. Keep individual hardware connections off this diagram.
+
+
+SLIDE 5
+
+Slide Title
+Perception: Locate the User Without Assuming Attention
+
+Slide Content
+- NanoDet-Plus person detection with a YuNet close-up face fallback.
+- Smoothed image p~osition guides steering; ultrasound supplies proximity.
+- Fresh detections and temporarily held boxes have different control permissions.
+- Optional phone reminders require sustained, person-associated detections.
+
+Presence and phone visibility are observable cues, not concentration measurements.
+
+Speaker Notes
+The current robot uses pretrained NanoDet-Plus person detection, with YuNet face detection as a fallback when a close user is only partially visible. This supersedes the earlier HOG and Haar configuration described in the report. We did not train these neural models ourselves. Our work turns their detections into observations the robot can use.
+
+We select the largest detected body, or a face when no body is detected, and normalize its horizontal center relative to the image width. A small temporal tracker confirms detections, smooths bounding boxes, and can briefly retain a box across misses. Crucially, retaining a box does not turn it into a new sighting. The controller can distinguish a fresh detection from a held estimate. Small distant body detections are also filtered from desk-presence decisions.
+
+The camera supplies bearing information, while ultrasound supplies object proximity. Neither alone establishes that a particular object ahead is the detected person. This is a single-user desk interaction design, not identity tracking or a complete scene model.
+
+The optional phone reminder reuses the detector's phone output. It requires one visible body, spatial association with that body, and repeated fresh positive frames spanning about twelve seconds. A two-minute cooldown prevents repeated reminders. Ambiguous or unavailable observations suspend assessment, and looking down alone does not trigger this phone rule. A calculator can still be misclassified, and legitimate study-related phone use cannot be distinguished. No recognition-accuracy percentage has been established.
+~`~
+Recommended Visuals
+Use an actual annotated image from the mounted-camera diagnostic, if available, showing a person box, image center, and horizontal offset. A second close-up image can demonstrate the face fallback. Only use genuine detector output, not manually invented detections. Use cats/gifs/28_equipped_black_notice.gif as a labeled software-rendered reminder example, not as evidence of real phone-recognition accuracy.
+
+
+SLIDE 6
+
+Slide Title
+Custom Motion Control: Observe, Move, Settle, Reobserve
+
+Slide Content
+Differential-drive model:
+v = (vR + vL) / 2       omega = (vR - vL) / b
+vL, vR: wheel speeds | b: wheel spacing
+
+- Center first, then curve toward the user.
+- Move -> settle -> accept a fresh frame.
+- Adapt turn duration for stalling or overshoot.
+- Stop from proximity or target size.
+
+Speaker Notes
+The equations explain why independent wheel actuation gives both translation and rotation. They are a kinematic model, not a claim that we measure wheel speeds. Our motor control is open-loop PWM, so motor effort is not a calibrated linear velocity or turn angle.
+
+We built a nonblocking movement policy around camera error and distance. If the user is far off-center, the robot turns in place first. Once the user is closer to the center, both wheels move forward with unequal effort to curve toward them. Forward effort also decreases while curving. This addresses a physical observation from development: relying on one weak wheel to pivot the loaded enclosure was ineffective.
+
+The controller alternates motion with observation. A turn is followed by a settling period, and the next decision uses a frame acquired after that period. This limits repeated corrections based on motion-blurred or stale images. When the user is missing, the planner can peek left and right, then search in steps with observation pauses and a timeout.
+
+We also adapt turn duration from the next fresh image. If the target barely shifted, the next pulse becomes longer. If it crossed the image center too far, the pulse becomes shorter. The adjustment is bounded. Motor trims, a starting kick, and minimum drive duty address asymmetry and friction; pivoting uses untrimmed effort.
+
+The current approach target is about 20 cm, with image size providing another stopping cue. Retreat uses consecutive new distance readings, a rear-edge interlock, and a time cap. These are reactive local behaviors, not mapped navigation or precise positioning. During a close approach, a sonar-based fallback can respond to an object ahead even when the camera misses the user; it is not proof of person identity.
+
+Recommended Visuals
+Use a three-panel illustration of the same user left of center, centered, and close. Add short wheel-effort arrows to explain turning and curving. Beside it, show a circular Observe -> Move -> Settle -> Reobserve sequence. Use cats/gifs/20_equipped_black_approaching.gif only to illustrate the pet's movement expression. A real prototype approach video is the evidence for physical movement.
+
+
+SLIDE 7
+
+Slide Title
+Desk-Edge Safety Overrides Every Movement Request
+
+Slide Content
+- Four independent corner sensors preserve edge-location information.
+- Front edge blocks forward wheel motion; rear edge blocks reverse.
+- Front and rear edges together inhibit motion.
+- Invalid or stale observations and missed control updates stop output.
+- Recoverable faults require healthy readings; emergency stop stays latched.
+
+Speaker Notes
+Desk navigation is constrained by the surface supporting the robot. We revised the cliff system from shared inputs to four independent corner readings so that the controller retains which region has lost support.
+
+The current interlock is directional. A front edge forbids a command containing forward wheel motion, and a rear edge forbids reverse wheel motion. This also constrains turns because a turn can contain one forward wheel and one reverse wheel. If front and rear both indicate an edge, the robot stops. After a front-edge encounter, the approach planner can back away once, with rear protection still active, rather than continuing forward toward the user.
+
+Protection exists at multiple points. Sensor edge callbacks request a safety check without waiting for the next behavior update. An independent worker also checks sensor validity, observation age, and control-command freshness. The motor controller applies the interlock to both autonomous and manual requests. Manual commands expire unless renewed. A brief electrical brake is applied when motion stops, followed by release rather than continuous holding current.
+
+The current configuration can rearm nonlatched faults after healthy readings settle. An operator emergency stop or latched controller fault still requires an explicit reset. Mechanical placement remains essential: the distance from sensor detection to wheel overhang must exceed travel during response and braking. The repository does not establish that stopping margin or a worst-case response time. These are software protections, not certification against every wiring failure.
+
+Recommended Visuals
+Use an underside or internal-layout photograph with the four sensor corners highlighted. Add a small front/rear permission graphic with forward and reverse arrows. Demonstrate the interlock with the chassis supported, or use a genuine recording of the reported edge tests. Do not imply that a simulated fault injection measures physical stopping distance.
+
+
+SLIDE 8
+
+Slide Title
+Touch Detection Must Reject the Robot's Own Vibrations
+
+Slide Content
+Tap evidence = short acceleration deviation from a resting baseline
+
+- Calibrate the threshold against background vibration.
+- Separate brief impulses from sustained tilt or motion.
+- Debounce enclosure ringing and group nearby taps.
+- Ignore tap input during motor and speaker vibration.
+- Interpret taps according to the current companion state.
+
+Speaker Notes
+The MPU6050 is an accelerometer, not a touch switch. A tap, a motor start, a loud sound, and a change in enclosure orientation can all change acceleration. Treating every threshold crossing as a tap would let the robot trigger its own interactions.
+
+We estimate a three-axis resting baseline and use the magnitude of the difference between acceleration and that baseline as the tap signal. Initial calibration measures background variation and adjusts the detection threshold within configured bounds. The baseline also follows slow changes. A long deviation is treated as movement or a changed resting position rather than a valid short tap.
+
+A refractory interval prevents the enclosure's ringing from producing several taps. A grouping window collects nearby impulses into one interaction. We additionally suppress tap recognition while the wheels or speaker are shaking the frame, including a brief settling interval after movement.
+
+The resulting interaction is state-dependent. A tap wakes a sleeping pet. When a break or another focus round is waiting, a tap acknowledges that transition. Outside those contexts, grouped taps produce reactions or other controls. This turns a noisy mechanical signal into deliberate input without adding a separate physical button. Tap-to-wake is implemented and reported as demonstrated on the prototype.
+
+Recommended Visuals
+Show the IMU's actual mounting location and a short tap-to-wake recording. A conceptual waveform can compare a short tap, ringing, and sustained motion; label it conceptual unless it comes from recorded data. Use cats/gifs/18_wake_surprise.gif and cats/gifs/16_happy_tap.gif as examples of the resulting expressions. GIFs contain no audio.
+
+
+SLIDE 9
+
+Slide Title
+The Study Routine Is a Human-Acknowledged State Machine
+
+Slide Content
+Focus -> Celebrate -> Await break tap -> Break
+Break -> Await next-focus tap -> Next focus round
+Final break -> End of plan
+
+- Counts or time goals define repeated focus/break cycles.
+- Monotonic timing supports pause and resume without blocking control.
+- Break approach and focus retreat connect the routine to physical behavior.
+- Interrupted sessions recover paused with their original plan and progress.
+
+Speaker Notes
+The pet's behavior is organized around sleeping, greeting, idle, waiting, focus, break, and celebration. The important point is that timers, interactions, animation, and movement follow a coordinated state model rather than separate alarms acting independently.
+
+The current routine waits for acknowledgment at session boundaries. Finishing focus causes a celebration, then the break waits with its clock stopped. A tap or the browser's Start break control begins that timer. If the plan has another round, the end of the break waits for a tap before starting focus again. A repeated plan celebrates after its final break; a single-cycle plan returns to idle. Waiting conditions are part of the control logic, not extra elapsed study time.
+
+Timers use monotonic deadlines rather than blocking sleeps. Pausing stores the remaining duration, and resuming creates a new deadline. The display reads that same timer, so its changing countdown is not a separately simulated clock. A time goal rounds up to complete focus-plus-break cycles. An active plan keeps its original durations even if settings for later plans change.
+
+With session following enabled, a break can bring the robot toward the user, and the next focus can make it retreat to give the user space. It normally parks during focus apart from those transitions and separately enabled check-ins. Startup restores an interrupted timer paused rather than counting downtime.
+
+Recommended Visuals
+Use one readable state-transition flowchart with tap labels on the two waiting transitions. Put sleeping/greeting/idle/waiting in a smaller side branch. Use cats/gifs/21_equipped_black_focus.gif and cats/gifs/26_equipped_black_break.gif beside the main cycle. For the tap-confirmed transitions, prefer the current web status or a live recording: the existing waiting-break display still contains the outdated text 'double tap to stop,' although the implemented action is tap to start the break.
+
+
+SLIDE 10
+
+Slide Title
+Persistent Rewards Drive Live Avatar Customization
+
+Slide Content
+Earn: +1 XP / completed focus minute | +10 / task | +5 / break
+Abandon focus: -5 XP | Pause/resume: 0 XP
+Spend: 25 XP per additional avatar
+
+- Unique reward identities prevent repeated payouts.
+- Atomic purchases protect balances and permanent ownership.
+- Tasks, study history, XP, and equipped cats survive restarts.
+- Equipped cats share books, text, reactions, and celebration effects.
+
+Speaker Notes
+The reward system makes study progress change something persistent about the companion. Completed focus earns one XP per whole completed minute. Tasks and completed breaks have fixed rewards. Abandoning focus deducts five XP, with the balance floored at zero. Pausing does not grant or deduct XP.
+
+The main engineering challenge is consistency. Completing, unchecking, and completing the same task again must not repeatedly pay. Restarting during a session or replaying a completed phase must not pay twice either. We assign persistent reward identities and record processed events in a ledger. Timer checkpoints carry those identities across recovery, including waiting transitions.
+
+Purchasing an avatar updates the balance, ownership, and purchase record atomically. An insufficient balance or duplicate purchase is rejected. SQLite preserves these records alongside existing tasks, settings, and study history. The interface shows the current wallet, selected companion, and owned or purchasable cats.
+
+There are twelve avatars in total: free Mochi and eleven additional cats. Buying unlocks permanently; switching between owned cats is free. Selection changes the idle, sitting, and movement artwork on the next display render. Books, live countdowns, reminder text, reactions, and celebration effects are layered onto that equipped cat. The distinct box and sleeping poses remain the original artwork.
+
+The controller and database run locally on the Pi. The browser provides Focus, Robot, Settings, and Shop views; closing that browser does not stop the controller's timer. Existing pairing and command protections govern remote control. We developed this integration and reward logic around a standard database and supplied sprite art, rather than claiming the artwork as original.
+
+Recommended Visuals
+Use a current Shop screenshot with one owned/equipped avatar and a visible XP balance, plus the compact companion card on Focus. The report's old screenshots predate Shop. Pair cats/gifs/21_equipped_black_focus.gif with cats/gifs/24_equipped_black_celebration.gif or cats/gifs/29_equipped_black_task_xp.gif to show that effects remain on the selected cat. A small 'completion ID -> ledger -> balance' graphic can explain duplicate prevention without showing SQL or table names.
+
+
+SLIDE 11
+
+Slide Title
+Verification Across Software and the Physical Prototype
+
+Slide Content
+Software verification
+- 215 automated tests passed.
+- Fault handling, timer recovery, duplicate rewards, and concurrent purchases.
+- Browser checks: complete workflows, avatar changes, and mobile layouts.
+
+Physical evaluation documented in the report
+- Straight travel, turning, and person approach with stopping.
+- Four cliff-sensor responses and tap-to-wake.
+- Animated/audio interaction and operation without a development laptop.
+
+Speaker Notes
+We verified software behavior and physical operation separately because they answer different questions.
+
+The current repository passes 215 automated tests. They cover normal transitions and failure cases, including stale observations, directional edge interlocks, watchdogs, interrupted sessions, duplicate reward prevention, purchase races, and avatar rendering. Browser checks exercised the actual controls, purchases, session transitions, navigation, and small-screen layouts. We also checked that opening Shop and equipping an avatar preserve the updated Follow behavior.
+
+The physical evidence comes from the project's documented manual evaluation. After enclosure and mounting adjustments, the report records straight travel and turning, detecting and approaching a person, stopping near the user, responses from all four cliff sensors, and successful tap-to-wake. It also records character/audio operation and standalone execution on the Pi rather than dependence on a development computer.
+
+Mock sensor and motor adapters let us exercise unsafe scenarios without moving hardware. We injected invalid or stale observations and expired commands, then checked the permitted motor output. Purchase tests used competing requests and forced transaction failures to verify a single debit or a complete rollback. Sprite tests checked the actual source frames and rendering behavior across every avatar. This helped separate software failures from electrical or mechanical problems when integrating the complete robot.
+
+These are qualitative prototype results and software verification, not a measured recognition-accuracy rate, guaranteed stopping distance, or battery-endurance benchmark. Optional phone reminders are implemented, but software tests and rendered examples alone do not establish their real-world recognition accuracy. We do not infer improved student productivity from these results.
+
+Recommended Visuals
+Use two evidence columns: the current test result/browser screenshots and genuine physical-test photographs or clips. For physical claims, use the final report's evaluation on page 11 and the team's actual recordings. The 31 files in cats/gifs are software-rendered illustrations, not footage of hardware trials. The report's older 121-test count is superseded by the freshly verified 215-test result. Do not use old simulation logs as current physical performance measurements.
+
+
+SLIDE 12
+
+Slide Title
+Live Demonstration: One Coordinated Physical System
+
+Slide Content
+1. Tap to wake; start and pause a focus session.
+2. Finish focus; observe celebration and the waiting break.
+3. Approach, acknowledge the break, then start the next round and retreat.
+4. Complete a task; purchase and equip a cat with persistent XP.
+5. Show directional edge protection and the latched emergency stop.
+
+Sensing changes motion. Interaction changes state. Completed work changes the pet.
+
+Speaker Notes
+For the demonstration, we will connect the behavior students see to the engineering that produces it.
+
+First, a physical tap wakes the cat. We start a short configured focus session and pause and resume it so the audience can see that the timer freezes while animation continues. A one-minute focus gives a visible one-XP completion reward; a shorter-than-one-minute test does not earn focus XP. A short break and two planned cycles let us show both acknowledgment points without waiting through a full study block.
+
+When focus finishes, the cat celebrates and the break waits. With session following enabled, the robot can approach while the movement interlocks remain active. A tap starts the break. After it finishes, another tap starts the next focus round, and retreat occurs if the robot came over and rear clearance permits it. These actions demonstrate state-dependent movement rather than continuous roaming.
+
+We then complete a task, show its ten-XP reward, and equip a purchased cat while the display is running. Prepare enough balance for the purchase before presenting; identify any manually preloaded balance as demonstration currency rather than earned study time. The selected cat should immediately retain the book or other shared effects appropriate to the current state. Resetting an unfinished focus for the demo incurs the normal abandonment penalty, so account for that in the balance.
+
+Finally, with the chassis supported for the motor test, show that a front or rear cliff input constrains the corresponding direction and that emergency stop remains latched until reset. The robot itself runs the controller, display, and storage; the browser is its client. If footage is used instead of a live physical action, label it clearly. The demonstration should make the closed loop visible: perception and touch alter the state, the state requests motion and feedback, and safety remains able to override that request.
+
+Recommended Visuals
+Keep a live camera view of the completed robot beside the current web interface. Use a genuine recording as a backup for physical approach and edge response. Use a small selection from cats/gifs for visual state examples only, clearly labeled software-rendered. The custom-printed enclosure and internal wiring should be available for inspection. Do not show a software animation as proof that the chassis moved or that a real sensor detected an event.

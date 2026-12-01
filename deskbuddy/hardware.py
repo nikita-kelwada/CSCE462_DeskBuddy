@@ -428,6 +428,8 @@ class PersonDetector:
         self.phone_detector = self.phone_worker = None
         self.phone_timestamp = None
         self.phone_error = None
+        self.phone_state = 'paused'
+        self.phone_age = None
         self.phone_visible, self.phone_confidence = None, 0.0
         self.face_seen = False                  # 'person' backend: a face was found in the last frame
         if config.vision_backend == 'person':
@@ -501,10 +503,16 @@ class PersonDetector:
         people, phones = self.person.people, self.person.phones
         backend = getattr(self, 'phone_backend', 'nanodet')
         error = getattr(self, 'phone_error', None)
+        state = getattr(self, 'phone_state', None)
         if error:
             message = f'Emrecan phone detector unavailable: {error}'
+        elif backend == 'emrecan' and state == 'paused':
+            message = 'Phone scan paused: enable reminders during active focus with the robot settled and safety ready.'
+        elif backend == 'emrecan' and state == 'stale':
+            message = (f'Emrecan result expired ({self.phone_age:.1f}s old; limit {self.phone_timeout:g}s). '
+                       'Phone inference is not keeping up; this is not a no-phone result.')
         elif backend == 'emrecan' and self.phone_visible is None and len(people) == 1:
-            message = 'Waiting for a fresh Emrecan phone observation during stationary focus.'
+            message = 'Waiting for Emrecan phone inference to finish.'
         elif not people:
             message = 'No body detected; a face alone cannot associate a phone with you.'
         elif len(people) > 1:
@@ -519,16 +527,26 @@ class PersonDetector:
                 'peak_score': self.person.phone_peak_score, 'threshold': self.person.phone_threshold,
                 'associated': self.phone_visible, 'closeup': getattr(self, 'phone_zoomed', False),
                 'backend': backend, 'model': 'Emrecan YOLO11m phone_usage' if backend == 'emrecan' else 'NanoDet-Plus',
-                'observation_timestamp': getattr(self, 'phone_timestamp', None)}
+                'observation_timestamp': getattr(self, 'phone_timestamp', None),
+                'scan_state': state, 'observation_age_seconds': getattr(self, 'phone_age', None)}
 
     def _scan_emrecan(self, frame, people, timestamp):
         self.person.phones, self.person.phone_peak_score = [], 0.
         self.phone_timestamp = 0.  # no completed inference; never substitute the newer person-frame time
+        self.phone_visible, self.phone_confidence = None, 0.
         self.phone_error = None
-        if not self.phone_scan or len(people) != 1:
+        self.phone_age = None
+        if not self.phone_scan:
+            self.phone_state = 'paused'
             if self.phone_worker is not None:
                 self.phone_worker.clear()
             return
+        if len(people) != 1:
+            # A slow inference must survive brief body-detector misses. Mask its
+            # result while association is ambiguous, without cancelling the job.
+            self.phone_state = 'no_person' if not people else 'ambiguous'
+            return
+        self.phone_state = 'processing'
         if self.phone_worker is None:
             try:
                 phones, peak = self.phone_detector.detect(frame)
@@ -542,8 +560,14 @@ class PersonDetector:
             return
         observed, source_people, phones, peak, error = result
         self.phone_error = error
-        if error or not 0 <= time.monotonic()-observed <= self.phone_timeout:
+        if error:
+            self.phone_state = 'error'
             return
+        self.phone_age = time.monotonic()-observed
+        if not 0 <= self.phone_age <= self.phone_timeout:
+            self.phone_state = 'stale'
+            return
+        self.phone_state = 'ready'
         self.phone_timestamp = observed
         self.person.phones, self.person.phone_peak_score = phones, peak
         self.phone_visible, self.phone_confidence = self.associate_phone(source_people, phones)
@@ -700,6 +724,7 @@ class YuNetTracker:
                     raw = detector.detect(frame, timestamp=started)
                     hit = tracker.update(raw)
                     width = frame.shape[1]
+                    phone_timestamp = detector.phone_timestamp if self.config.phone_backend == 'emrecan' else None
                     face =detector.face_seen if detector.person is not None else (raw is not None and raw[4] == 'face')
                     if hit:
                         x, _, w, _, kind = hit
@@ -707,9 +732,9 @@ class YuNetTracker:
                                         face, w / width, kind, raw is not None,
                                         detector.phone_visible if raw is not None else None,
                                         detector.phone_confidence if raw is not None else 0.0,
-                                        detector.phone_timestamp if raw is not None else None)
+                                        phone_timestamp)
                     else:
-                        person = Person(False, 0.0, started, True, face)
+                        person = Person(False, 0.0, started, True, face, phone_timestamp=phone_timestamp)
                     with self.lock:
                         self.latest = person
                         self.phone_debug = dict(detector.phone_diagnostics(), timestamp=started)

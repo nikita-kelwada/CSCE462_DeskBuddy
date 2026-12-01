@@ -64,6 +64,48 @@ class PhoneObservationTests(unittest.TestCase):
 
 @unittest.skipIf(cv2 is None, 'Install requirements-vision.txt')
 class EmrecanIntegrationTests(unittest.TestCase):
+    def test_transient_person_miss_does_not_cancel_phone_inference(self):
+        detector = PersonDetector.__new__(PersonDetector)
+        detector.person = SimpleNamespace(phones=[], phone_peak_score=0.)
+        detector.phone_scan = True
+        detector.phone_timeout = 8
+        detector.phone_worker = Mock()
+        detector.phone_worker.snapshot.return_value = None
+        frame = np.zeros((360,640,3), dtype=np.uint8)
+        people = [(0,0,640,360,.9)]
+        now = time.monotonic()
+        detector._scan_emrecan(frame, people, now)
+        detector._scan_emrecan(frame, [], now+.01)
+        self.assertIsNone(detector.phone_visible)
+        self.assertEqual(detector.phone_state, 'no_person')
+        detector._scan_emrecan(frame, people*2, now+.02)
+        self.assertEqual(detector.phone_state, 'ambiguous')
+        detector.phone_worker.clear.assert_not_called()
+        detector.phone_worker.snapshot.return_value = (now, people, [(200,100,30,60,.9)], .9, None)
+        detector._scan_emrecan(frame, people, now+.03)
+        self.assertTrue(detector.phone_visible)
+        self.assertEqual(detector.phone_timestamp, now)
+        self.assertEqual(detector.phone_state, 'ready')
+        detector.phone_scan = False
+        detector._scan_emrecan(frame, people, now+.04)
+        detector.phone_worker.clear.assert_called_once()
+        self.assertEqual(detector.phone_state, 'paused')
+
+    def test_expired_inference_is_reported_without_claiming_phone_absence(self):
+        detector = PersonDetector.__new__(PersonDetector)
+        people = [(0,0,640,360,.9)]
+        detector.person = SimpleNamespace(people=people, phones=[], phone_peak_score=0., phone_threshold=.45)
+        detector.phone_backend, detector.phone_scan, detector.phone_timeout = 'emrecan', True, 8
+        now = time.monotonic()
+        detector.phone_worker = Mock()
+        detector.phone_worker.snapshot.return_value = (now-9, people, [(200,100,30,60,.9)], .9, None)
+        detector._scan_emrecan(np.zeros((360,640,3)), people, now)
+        self.assertIsNone(detector.phone_visible)
+        info = detector.phone_diagnostics()
+        self.assertEqual(info['scan_state'], 'stale')
+        self.assertIn('expired', info['message'])
+        self.assertGreater(info['observation_age_seconds'], 8)
+
     def test_single_class_decode_rgb_padding_and_camera_coordinates(self):
         raw = np.array([[[320], [320], [80], [160], [.9]]], dtype=np.float32)
         net = Mock()

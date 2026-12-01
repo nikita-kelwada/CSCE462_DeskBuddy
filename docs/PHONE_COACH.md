@@ -37,6 +37,11 @@ proof of attention. No claim of measured recognition accuracy is made.
   These older scores do not calibrate Emrecan. Its separate observations expire
   after `phone_timeout` (8 s); cached results count once. Four distinct positives
   and actual inference latency may make the first cue take longer than 8 seconds.
+  Brief person-detector misses or ambiguous frames mask phone assessment but do not
+  cancel an inference already running. Its source timestamp remains independent of
+  newer person frames, including missed-person frames. Stopping a focus scan or
+  moving still discards pending phone results. Diagnostics distinguish paused,
+  processing, ambiguous/no-person, expired, failed, and ready phone observations.
 - The first qualifying detection sends a notice and `phone_reminder` hiss while
   staying parked. If positive detection continues, a second reminder is eligible
   **15 seconds later**. After that follow-up, reminders are quiet for **60 seconds**;
