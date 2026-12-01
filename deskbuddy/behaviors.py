@@ -175,16 +175,16 @@ class Companion:
     def tap(self, count, now):
         """A finished group of `count` taps. Returns a short description for the activity feed."""
         self.last_activity = now
-        if count <= 3 and self.start_next_round(now):
+        # A waiting break or next focus round starts only on a DOUBLE tap (2-3 taps): a single bump of
+        # the desk must not start anything (2026-12-01). Website buttons still start them directly.
+        if count in (2, 3) and self.start_next_round(now):
             return f'Tap: focus round {self.cycle} of {self.cycles} started. Lock in!'
         if self.state == State.SLEEPING:
             self.react('surprised', now)
             self.sounds.append('surprised')
             self.wake(now)
             return 'Tap woke the cat up.'
-        # A waiting break or focus round starts on any 1-3 taps (the cue sounds mute the tap sensor
-        # for a moment, so a strict double tap was unreliable).
-        if count <= 3 and self.acknowledge(now):
+        if count in (2, 3) and self.acknowledge(now):
             return 'Tap: break acknowledged, timer started. Relax!'
         if count == 1:
             self.react('happy', now)

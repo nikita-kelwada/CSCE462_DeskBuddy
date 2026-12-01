@@ -72,7 +72,7 @@
   "rotate_180": false,
 
   "follow_enabled": false,
-  "auto_advance_breaks": true,
+  "auto_advance_breaks": false,
   "follow_target_m": 0.15,
   "person_close_frac": 0.9,
   "face_close_frac": 0.55,

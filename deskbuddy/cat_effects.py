@@ -55,8 +55,8 @@ class CatEffects:
             return -round(abs(math.sin(t * 7)) * 16)
         if state == 'celebration':
             return -round(abs(math.sin(t * 9)) * 14)
-        if state == 'break' and companion.alert_active(now):
-            return -round(abs(math.sin(now * 10)) * 6)
+        if state == 'break' and (companion.alert_active(now) or getattr(companion, 'focus_pending', False)):
+            return -round(abs(math.sin(now * 10)) * 6)       # bouncing: waiting for the user's double tap
         return 0
 
     # ------------------------------------------------------------ drawing helpers
@@ -149,12 +149,20 @@ class CatEffects:
             self.star(pygame, surface, cat_rect.left - unit * 4, cat_rect.centery, unit * 4)
             self.star(pygame, surface, cat_rect.right + unit * 4, cat_rect.centery, unit * 4)
         elif state == 'break':
-            if companion.alert_active(now):
+            if getattr(companion, 'focus_pending', False):
+                # Break over, next focus round waits for the user (the meow cue repeats): say so here
+                # too, not only on the website (2026-12-01).
+                if now % 0.8 < 0.5:
+                    self.label(pygame, surface, '!', (cat_rect.right + unit * 3, cat_rect.top + unit * 4), CYAN,
+                               max(40, height // 5))
+                self.bubble(pygame, surface, 'Break over!', cat_rect, CYAN)
+                self.label(pygame, surface, 'double tap to start focus', (width // 2, height - small), WHITE, small)
+            elif companion.alert_active(now):
                 if now % 0.8 < 0.5:
                     self.label(pygame, surface, '!', (cat_rect.right + unit * 3, cat_rect.top + unit * 4), ORANGE,
                                max(40, height // 5))
                 self.bubble(pygame, surface, 'Break time!', cat_rect, ORANGE)
-                self.label(pygame, surface, 'double tap to stop', (width // 2, height - small), WHITE, small)
+                self.label(pygame, surface, 'double tap to start break', (width // 2, height - small), WHITE, small)
             else:
                 self.bubble(pygame, surface, 'Stretch & rest your eyes', cat_rect, GREEN)
         elif state == 'waiting':

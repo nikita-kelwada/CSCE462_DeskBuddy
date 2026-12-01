@@ -212,7 +212,8 @@ class Application:
     def acknowledge(self, now):
         """Double tap / web button: stop the break reminder, or snooze focus check-ins."""
         if self.companion.acknowledge(now):
-            self._return_from_break(now)
+            # 2026-12-01: the robot stays by the user for the whole break; it backs away when the
+            # next focus round starts (or the session ends): _update_follower_mission on BREAK -> *
             self.notify('focus', 'Break acknowledged. Enjoy your break!')
             return True
         if self.companion.start_next_round(now):
@@ -256,7 +257,7 @@ class Application:
                 self.companion.react('notice', now, 1)
                 self.notify('reaction', f'{count} taps: showing phone connection info.')
                 continue
-            if count <= 3 and self.companion.alert_active(now) and not self.companion.focus_pending:
+            if count in (2, 3) and self.companion.alert_active(now) and not self.companion.focus_pending:
                 self.acknowledge(now)
                 continue
             if self.companion.state == State.FOCUS and self.phone_checkin and count <= 3:
@@ -401,8 +402,10 @@ class Application:
 
     def _update_follower_mission(self, before, now, person_seen):
         """Follow = the study-session helper (only while Follow is on):
-          break starts       -> come over to the user (they tap to acknowledge the break)
-          tap or break ends  -> back away to retreat_distance_m, if it came over (out of their space)
+          break starts       -> come over to the user (they double-tap to start the break timer)
+          during the break   -> stay by the user
+          next focus starts  -> back away to retreat_distance_m, if it came over (out of their space);
+          (or session over)     also when the last break ends and the session finishes
           focus              -> otherwise parked, never moving
           celebration        -> a little wiggle
         Outside study sessions it does not drive after the user; Auto facing (optional) only turns."""
@@ -485,7 +488,7 @@ class Application:
         present = (detected and not far_away) or arrival
         self.companion.update(present, now)
         if self.companion.focus_pending and not was_pending:
-            self.notify('focus', f'Break over. Tap the robot to start focus round '
+            self.notify('focus', f'Break over. Double-tap the robot to start focus round '
                                  f'{self.companion.cycle + 1} of {self.companion.cycles}.')
         trace = (self.companion.state.value, present, far_away, arrival)
         if trace != self.presence_trace:

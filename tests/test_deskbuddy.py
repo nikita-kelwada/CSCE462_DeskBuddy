@@ -58,7 +58,9 @@ class UseCaseTests(unittest.TestCase):
         self.pet.drain_sounds()
         self.pet.update(True, 15.1)
         self.assertEqual(self.pet.drain_sounds(), ['break_alert'])   # cue repeats every 3 s
-        self.assertIn('acknowledged', self.pet.tap(1, 16))           # one tap is enough
+        self.assertNotIn('acknowledged', self.pet.tap(1, 16))        # one tap (a desk bump) doesn't start it
+        self.assertTrue(self.pet.alert_active(16))
+        self.assertIn('acknowledged', self.pet.tap(2, 16))           # a double tap does
         self.assertFalse(self.pet.alert_active(16))
         self.assertAlmostEqual(self.pet.timer.remaining(16), 20)     # ...and starts the break timer
         self.pet.update(True, 19)
@@ -103,17 +105,19 @@ class UseCaseTests(unittest.TestCase):
         self.assertEqual((pet.state, pet.cycle, pet.cycles), (State.FOCUS, 1, 2))
         pet.update(True, 10); self.assertEqual(pet.state, State.CELEBRATION)    # each focus still celebrates
         pet.update(True, 12); self.assertEqual(pet.state, State.BREAK)
-        self.assertIn('acknowledged', pet.tap(1, 12))                     # tap starts the break
+        self.assertIn('acknowledged', pet.tap(2, 12))                     # double tap starts the break
         pet.update(True, 32)
         self.assertEqual((pet.state, pet.focus_pending), (State.BREAK, True))   # break over: wait for a tap
         self.assertIn('focus_ready', pet.drain_sounds())
         pet.update(True, 40)
         self.assertEqual(pet.state, State.BREAK)                                # no tap: still waiting
-        self.assertIn('round 2 of 2', pet.tap(1, 40))                           # tap: lock back in
+        self.assertNotIn('round 2', pet.tap(1, 40))                             # single tap: still waiting
+        self.assertEqual(pet.state, State.BREAK)
+        self.assertIn('round 2 of 2', pet.tap(2, 40))                           # double tap: lock back in
         self.assertEqual((pet.state, pet.cycle), (State.FOCUS, 2))
         self.assertAlmostEqual(pet.timer.remaining(40), 10)
         pet.update(True, 50); pet.update(True, 52); self.assertEqual(pet.state, State.BREAK)
-        pet.tap(1, 52); pet.update(True, 72)
+        pet.tap(2, 52); pet.update(True, 72)
         self.assertEqual((pet.state, pet.series_completed), (State.CELEBRATION, 1))  # last break: celebrate
         pet.update(True, 74)
         self.assertEqual((pet.state, pet.cycle, pet.sessions), (State.IDLE, 0, 2))
@@ -121,7 +125,7 @@ class UseCaseTests(unittest.TestCase):
     def test_single_focus_ends_idle_and_reset_cancels_a_series(self):
         pet = Companion(Config(focus_seconds=10, break_seconds=20, celebration_seconds=2, focus_repeats=1), 0)
         pet.interact('focus', 0); pet.update(True, 10); pet.update(True, 12)
-        pet.tap(1, 12); pet.update(True, 32)
+        pet.tap(2, 12); pet.update(True, 32)
         self.assertEqual((pet.state, pet.series_completed), (State.IDLE, 0))     # one round: no extra party
         series = Companion(Config(focus_seconds=10, break_seconds=20, focus_repeats=3), 0)
         series.interact('focus', 0)
@@ -141,7 +145,7 @@ class UseCaseTests(unittest.TestCase):
         pet = Companion(c,0);pet.interact('focus',0)
         c.focus_seconds, c.break_seconds, c.focus_repeats = 100,50,3
         pet.update(True,10);pet.update(True,11)
-        pet.tap(1,11)                                   # the break starts on the user's tap
+        pet.tap(2,11)                                   # the break starts on the user's double tap
         self.assertEqual(pet.timer.total_seconds,5)
         pet.timer.pause(12)
         self.assertFalse(pet.alert_active(12))
@@ -149,7 +153,7 @@ class UseCaseTests(unittest.TestCase):
         self.assertEqual((pet.state,pet.cycle),(State.BREAK,1))
         pet.timer.resume(100);pet.update(True,104)
         self.assertEqual((pet.state,pet.focus_pending),(State.BREAK,True))   # next round waits for a tap
-        pet.tap(1,104)
+        pet.tap(2,104)                                  # double tap starts the next round
         self.assertEqual((pet.state,pet.cycle,pet.cycles),(State.FOCUS,2,2))
         self.assertEqual(pet.timer.total_seconds,10)
 
@@ -789,7 +793,10 @@ class ApplicationTests(unittest.TestCase):
         self.tick_for(.1)
         self.assertTrue(a.companion.focus_pending)                 # break over: waits for a tap
         self.assertEqual(a.companion.state, State.BREAK)
-        a.handle_taps([1], time.monotonic())                       # tap: next round
+        a.handle_taps([1], time.monotonic())                       # single tap: nothing starts
+        self.tick_for(.03)
+        self.assertEqual(a.companion.state, State.BREAK)
+        a.handle_taps([2], time.monotonic())                       # double tap: next round
         self.tick_for(.03)
         self.assertEqual((a.companion.state, a.companion.cycle), (State.FOCUS, 2))
         self.assertEqual(started[-1], 'retreat')                   # ...and it backs out of the way
@@ -948,7 +955,7 @@ class ApplicationTests(unittest.TestCase):
         self.tick_for(.45)
         self.assertEqual((a.companion.state, a.companion.break_pending), (State.BREAK, True))
         self.assertIsNone(a.companion.timer.deadline)              # not counting down yet
-        a.sensors.set(tap=True)
+        a.sensors.set(taps=2)                                      # double tap
         self.tick_for(.03)
         self.assertFalse(a.companion.break_pending)
         self.assertGreater(a.companion.timer.remaining(time.monotonic()), 4)
@@ -985,19 +992,31 @@ class ApplicationTests(unittest.TestCase):
         self.assertFalse(a.phone_checkin)
         self.assertEqual(a.follower.mission, 'come')
 
-    def test_break_double_tap_reverses_and_does_not_restart_approach(self):
+    def test_break_double_tap_keeps_the_robot_there_until_focus_starts(self):
+        # 2026-12-01: the robot stays by the user for the whole break and backs away when focus starts
         a = self.app
         a.follow = True
-        a.companion._break_after_focus = True
-        a.companion.transition(State.BREAK, time.monotonic())
+        a.config.focus_repeats = 2
+        a.companion.interact('focus', time.monotonic())
+        a.companion.update(True, a.companion.timer.deadline)
+        a.companion.update(True, a.companion.entered + a.config.celebration_seconds + .001)
+        self.assertEqual(a.companion.state, State.BREAK)
         a.follower_seen_state = State.BREAK
         a.follower.start('come', time.monotonic())
-        a.follower.approached = True
-        a.handle_taps([2], time.monotonic())
+        a.follower.approached = a.came_over = True
+        a.handle_taps([2], time.monotonic())                    # double tap: break timer starts...
         self.assertFalse(a.companion.break_pending)
-        self.assertEqual(a.follower.mission, 'retreat')
+        self.assertNotEqual(a.follower.mission, 'retreat')      # ...but it stays by the user
         a._update_follower_mission(State.BREAK, time.monotonic(), True)
-        self.assertEqual(a.follower.mission, 'retreat')
+        self.assertNotEqual(a.follower.mission, 'retreat')
+        a.companion.update(True, a.companion.timer.deadline)    # break over: next round waits
+        self.assertEqual((a.companion.state, a.companion.focus_pending), (State.BREAK, True))
+        a._update_follower_mission(State.BREAK, time.monotonic(), True)
+        self.assertNotEqual(a.follower.mission, 'retreat')      # still there while waiting
+        a.handle_taps([2], time.monotonic())                    # double tap: next focus round
+        a._update_follower_mission(State.BREAK, time.monotonic(), True)
+        self.assertEqual(a.companion.state, State.FOCUS)
+        self.assertEqual(a.follower.mission, 'retreat')         # now it backs out of the way
 
     def test_automatic_break_expiry_reverses_without_a_tap(self):
         a = self.app
@@ -1016,16 +1035,15 @@ class ApplicationTests(unittest.TestCase):
         self.assertEqual(a.companion.state, State.FOCUS)
         self.assertEqual(a.follower.mission, 'retreat')
 
-    def test_break_ack_before_robot_moves_cancels_approach_without_reversing(self):
+    def test_break_ack_before_the_robot_arrives_lets_it_finish_coming_over(self):
         a = self.app
         a.follow = True
         a.companion._break_after_focus = True
         a.companion.transition(State.BREAK, time.monotonic())
         a.follower.start('come', time.monotonic())
-        a.handle_taps([2], time.monotonic())
-        self.assertIsNone(a.follower.mission)
-        a._update_follower_mission(State.CELEBRATION, time.monotonic(), True)
-        self.assertIsNone(a.follower.mission)
+        a.handle_taps([2], time.monotonic())                    # double tap before it got there
+        self.assertFalse(a.companion.break_pending)
+        self.assertEqual(a.follower.mission, 'come')            # keeps coming to stay for the break
 
     def test_put_back_down_faces_the_user_again(self):
         a = self.app
