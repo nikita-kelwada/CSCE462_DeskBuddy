@@ -67,7 +67,7 @@ IN3, IN4 = 13, 19                  # right motor
 EN = 25                            # ENA + ENB joined, PWM speed
 SPEED = 1.0                        # 0-1
 LEFT_TRIM = 1.0                    # 0-1 power scale per side. The left wheel is weak -> robot drifts left,
-RIGHT_TRIM = 0.925                 #   so the right side is turned down to match. Tune with 'straight' mode.
+RIGHT_TRIM = 0.975                 #   so the right side is turned down to match. Tune with 'straight' mode.
 LEFT_INVERT = False                # set True if the left wheel spins the wrong way
 RIGHT_INVERT = False
 

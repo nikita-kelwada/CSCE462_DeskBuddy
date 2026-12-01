@@ -6,7 +6,7 @@
   "invert_left": false,
   "invert_right": false,
   "left_trim": 1.0,
-  "right_trim": 0.925,
+  "right_trim": 0.975,
   "min_duty": 0.3,
   "kick_seconds": 0.1,
   "follow_speed": 0.5,
