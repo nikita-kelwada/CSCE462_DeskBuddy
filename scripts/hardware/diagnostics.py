@@ -100,7 +100,7 @@ FOLLOW_TARGET_CM = 15              # stop when the HC-SR04 reads closer than thi
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
 PERSON_CLOSE_FRAC = 0.9            # ...or when a whole-body PERSON box fills this much of the frame width
 CENTER_DEADBAND = 0.35             # detect mode only: LEFT / CENTER / RIGHT labels
-FOLLOW_SPEED = 0.55                # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
+FOLLOW_SPEED = 0.5                 # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
 KICK_TIME = 0.0                    # s of full power at the start of each move (0: the AA pack needs no kick and it jerked)
                                    #   (0.12 was too short on the weak 5 V motor supply)
 TURN_PULSE = 0.30                  # s per steering nudge when the person is at the image edge
