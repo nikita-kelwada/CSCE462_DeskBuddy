@@ -34,6 +34,20 @@ class PhoneCoachTests(unittest.TestCase):
             self.assertIsNone(self.update(t))
         self.assertIsNotNone(self.update(12.1))
 
+    def test_robot_profile_reminds_on_the_first_phone_sighting(self):
+        # 2026-12-01: one Emrecan check takes ~6 s on the Pi; waiting for a second one took ~30 s
+        from deskbuddy.config import load_config
+        from pathlib import Path
+        config = load_config(Path(__file__).resolve().parents[1]/'config.deskbuddy.json')
+        self.assertEqual((config.phone_min_frames, config.phone_grace_seconds), (1, 0))
+        coach = PhoneCoach(config)
+        coach.enabled = True
+        first = coach.update(self.person(10), focusing=True, paused=False, now=10)
+        self.assertIsNotNone(first)                                   # hiss on the very first sighting
+        clear = PhoneCoach(config)
+        clear.enabled = True
+        self.assertIsNone(clear.update(self.person(10, phone_visible=False), focusing=True, paused=False, now=10))
+
     def test_sustained_distinct_frames_cooldown_and_writing(self):
         self.remind()
         self.assertEqual(self.coach.nudges,1)

@@ -417,7 +417,7 @@ class PersonDetector:
     def __init__(self, config, *, async_phone=False):
         import cv2
         self.cv2 = cv2
-        cv2.setNumThreads(2)                    # leave cores free for motor PWM / sensor threads
+        cv2.setNumThreads(getattr(config, 'vision_threads', 2))  # leave a core free for motor PWM / sensors
         self.retry = True                       # contrast-boosted second pass (only while still)
         self.phone_scan = False                 # closer phone pass: enabled by stationary focus checks
         self.phone_zoomed = False
@@ -766,7 +766,10 @@ class YuNetTracker:
                     with self.lock:
                         self.latest = person
                         self.phone_debug = dict(detector.phone_diagnostics(), timestamp=started)
-                    self.stop_event.wait(max(0, 1 / self.config.camera_hz - (time.monotonic() - started)))
+                    hz = self.config.camera_hz
+                    if detector.phone_scan and self.config.phone_scan_hz:
+                        hz = self.config.phone_scan_hz     # phone check running: track slower, phone model gets the CPU
+                    self.stop_event.wait(max(0, 1 / hz - (time.monotonic() - started)))
             except Exception:
                 log.exception('Vision stopped; motion is inhibited until the camera recovers')
                 with self.lock:

@@ -10,6 +10,9 @@ class Config:
     safety_hz: float = 100
     sensor_hz: float = 20
     camera_hz: float = 4
+    phone_scan_hz: float = 0.0  # vision rate while the phone check runs (robot still, focus); 0 = camera_hz.
+                                # Slower person tracking frees the CPU: an Emrecan check 7 s -> 5 s on a Pi 4
+    vision_threads: int = 2     # OpenCV threads for all vision (leave at least one core for motors/sensors)
     sensor_timeout: float = 0.35
     camera_timeout: float = 1.0
     command_timeout: float = 0.25
@@ -173,15 +176,24 @@ class Config:
                 raise ValueError(f'{name} must be in (0, 1]')
         if self.auto_turn_seconds > 2:
             raise ValueError('Autonomous facing must be bounded to at most two seconds')
-        for name in ('phone_grace_seconds','phone_miss_grace_seconds','phone_followup_seconds',
+        # phone_grace_seconds may be 0 with phone_min_frames 1: remind on the first sighting (robot profile,
+        # 2026-12-01: one Emrecan check takes ~6 s, so waiting for a second one felt far too slow)
+        if (isinstance(self.phone_grace_seconds, bool) or not isinstance(self.phone_grace_seconds, (int, float))
+                or not math.isfinite(self.phone_grace_seconds) or self.phone_grace_seconds < 0):
+            raise ValueError('phone_grace_seconds must be zero or positive and finite')
+        for name in ('phone_miss_grace_seconds','phone_followup_seconds',
                      'phone_clear_seconds','phone_ack_seconds','phone_cooldown_seconds','phone_approach_seconds'):
             value = getattr(self,name)
             if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f'{name} must be positive and finite')
         if self.phone_approach_seconds > 3:
             raise ValueError('Phone check-in approach must be bounded to at most three seconds')
-        if type(self.phone_min_frames) is not int or not 2 <= self.phone_min_frames <= 100:
-            raise ValueError('phone_min_frames must be from 2 to 100')
+        if isinstance(self.phone_scan_hz, bool) or not isinstance(self.phone_scan_hz, (int, float)) or not 0 <= self.phone_scan_hz <= 30:
+            raise ValueError('phone_scan_hz must be from 0 to 30 (0 = camera_hz)')
+        if type(self.vision_threads) is not int or not 1 <= self.vision_threads <= 4:
+            raise ValueError('vision_threads must be from 1 to 4')
+        if type(self.phone_min_frames) is not int or not 1 <= self.phone_min_frames <= 100:
+            raise ValueError('phone_min_frames must be from 1 to 100')
         if isinstance(self.phone_score,bool) or not isinstance(self.phone_score,(int,float)) or not math.isfinite(self.phone_score) or not 0 < self.phone_score <= 1:
             raise ValueError('phone_score must be in (0, 1]')
         if self.auto_turn_speed > min(self.turn_speed, self.forward_speed):

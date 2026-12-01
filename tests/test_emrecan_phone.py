@@ -170,6 +170,15 @@ class EmrecanIntegrationTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertGreater(found[0][0], 250)    # the phone box, not the person box
 
+    def test_phone_scan_rate_and_vision_threads_config(self):
+        # 2026-12-01: tracking at 8 Hz starved the phone model (7 s/check); 2 Hz + 3 threads = ~5 s
+        config = load_config(ROOT/'config.deskbuddy.json')
+        self.assertLess(config.phone_scan_hz, config.camera_hz)
+        self.assertEqual(config.vision_threads, 3)
+        for bad in ({'phone_scan_hz': -1}, {'vision_threads': 0}, {'vision_threads': 8}):
+            with self.assertRaises(ValueError):
+                Config(**bad).validate()
+
     def test_phone_anywhere_in_view_counts_but_not_on_the_table(self):
         user = (0, 0, 330, 240, .9)                                  # the table hides the body below y=240
         held_aside = (500, 60, 60, 100, .7)                          # off to the side, above the table
