@@ -59,8 +59,8 @@
 
   "follow_enabled": false,
   "auto_advance_breaks": true,
-  "follow_target_m": 0.45,
-  "person_close_frac": 0.65,
+  "follow_target_m": 0.15,
+  "person_close_frac": 0.9,
   "face_close_frac": 0.55,
   "autonomy_enabled": true,
   "greeting_seconds": 3,
