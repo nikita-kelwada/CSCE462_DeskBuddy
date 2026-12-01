@@ -29,26 +29,27 @@ trace = logging.getLogger('follow.trace')   # per-frame decisions -> data/follow
 trace.propagate = False
 
 # timing / thresholds from diagnostics.py
-TURN_PULSE = 0.40        # s per steering nudge when the person is at the image edge
-TURN_PULSE_MIN = 0.22    # s per nudge when just off-center. Includes the kick (kick_seconds).
+TURN_PULSE = 0.30        # s per steering nudge when the person is at the image edge
+TURN_PULSE_MIN = 0.15    # s per nudge when just off-center. Includes the kick (kick_seconds).
 # Adaptive turn length (the follow log: 79% of turns didn't rotate the robot on the weak 5 V motor
 # supply, and fixed long turns overshot when they did). After each turn the next FRESH sighting
 # shows what it did: no movement -> next turns longer; swung past the centre -> shorter.
-TURN_BOOST_MIN, TURN_BOOST_MAX = 0.6, 2.5
+TURN_BOOST_MIN, TURN_BOOST_MAX = 0.6, 1.5   # was 2.5 on the weak Pi 5 V motor supply
 TURN_BOOST_UP, TURN_BOOST_DOWN = 1.4, 0.7
 TURN_NO_MOVE = 0.06      # |change in x| below this after a turn = the robot didn't rotate
-SEARCH_PULSE = 0.35      # s per search step (shorter only clicks the motors on the 5 V supply)
+SEARCH_PULSE = 0.20      # s per search step (was 0.35 when the motors ran off the Pi 5 V pin)
 SEARCH_SETTLE = 0.6      # s to let autofocus/exposure settle after a search step
 FACE_SETTLE = 0.25
 SEARCH_LOOKS = 6         # frames checked after each search step before turning again
-PEEK_PULSE = 0.40        # s per peek turn at the start (bigger than a search step: a quick look each side)
+PEEK_PULSE = 0.25        # s per peek turn at the start (bigger than a search step: a quick look each side)
 PEEK_LOOKS = SEARCH_LOOKS  # frames checked at each side of the peek
 # (direction, frames to look afterwards): left, back to centre, right, back to centre
 PEEK = ((-1, PEEK_LOOKS), (1, 0), (1, PEEK_LOOKS), (-1, 0))
-STEER_GAIN = 2.0         # how hard to curve per unit of image offset (x = -1 left edge .. +1 right edge)
-STEER_MAX = 0.8          # inside wheel never fully stops (one wheel alone can't pivot this robot)
-TURN_SLOWDOWN = 0.5      # forward speed drops by up to this fraction while curving, so the turn wins
-FACE_TIMEOUT = 8.0        # 'face' mission: stop trying after this long (nobody to face)
+STEER_GAIN = 1.2         # how hard to curve per unit of image offset (x = -1 left edge .. +1 right edge)
+STEER_MAX = 0.5          # inside wheel never fully stops (one wheel alone can't pivot this robot)
+TURN_SLOWDOWN = 0.3      # forward speed drops by up to this fraction while curving, so the turn wins
+DEAD_TURNS_WARN = 4      # this many turns in a row with no movement at all = no motor power
+FACE_TIMEOUT = 8.0       # 'face' mission: stop trying after this long (nobody to face)
 FACE_CENTRED = 0.15       # 'face' mission: done when the person is this close to the image centre
 SONAR_PERSON_M = 1.0      # 'come': camera sees nobody but something is this close straight ahead =
                           # the user (the camera often misses someone sitting close); drive to it
@@ -61,8 +62,9 @@ TURN_IN_PLACE_X = 0.45   # person further off-centre than this: turn in place (b
                          # Measured on the robot: one wheel alone can't pivot it (curving left it stuck).
 LOST_TIMEOUT = 1.5       # s without detection before searching
 LOST_NEAR_M = 0.60       # lost them up close: something this near ahead = it's them
-EDGE_BACKOFF = 0.60      # s to reverse after a front edge
+EDGE_BACKOFF = 0.80      # s to reverse after a front edge
 EDGE_STUCK_COUNT = 6     # this many front edges within 5 s = stuck
+EDGE_MOVE_GUARD = 10     # s after a front edge with no celebration wiggle (it fell off doing one)
 EDGE_FIND_TIMEOUT = 20   # s to look for the person after an edge
 FOUND_SOUND_GAP = 10
 REAPPROACH_MARGIN_M = 0.35  # follow mode: re-approach when they're this much beyond the target
@@ -77,6 +79,7 @@ class Follower:
         self.events = []          # (kind, message) for the activity feed / sounds
         self.queue = deque()
         self.turn_boost = 1.0     # learned turn-length multiplier: kept across missions (same robot/surface)
+        self.dead_turns = 0       # turns in a row that didn't move the image at all
         self.turn_from_x = None   # x when the last turn started; judged at the next fresh sighting
         self._reset(0.0)
 
@@ -107,6 +110,26 @@ class Follower:
     @property
     def active(self):
         return self.mission is not None
+
+    def placed(self, now):
+        """Picked up and put back down somewhere else: forget the old spot (a desk edge it stopped
+        at, or having already arrived) so a running come/follow drives over again from here."""
+        self.stay, self.stay_since = None, now
+        self.edge_times, self.edge_handled = [], False
+        self.approached = self.driving = False
+        self.drive_motion = STOP
+        self.pulse_until = self.settle_until = now
+        self.queue.clear()
+        self.fresh_after = now
+        self.dead_turns = 0
+        if self.mission in ('come', 'follow'):
+            self.status = self.mission
+
+    def near_edge(self, now):
+        """True while backing off a desk edge, parked at one, or within EDGE_MOVE_GUARD s of one.
+        A spin there (celebration wiggle) swings the corners past the cliff sensors and off the desk."""
+        return (self.status == 'edge' or self.stay == 'edge'
+                or bool(self.edge_times and now - self.edge_times[-1] < EDGE_MOVE_GUARD))
 
     def start(self, mission, now):
         if mission not in ('follow', 'come', 'wiggle', 'retreat', 'face'):
@@ -170,6 +193,15 @@ class Follower:
             self.turn_boost = max(TURN_BOOST_MIN, self.turn_boost * TURN_BOOST_DOWN)
         elif abs(x - before) < TURN_NO_MOVE:                           # didn't rotate (stalled)
             self.turn_boost = min(TURN_BOOST_MAX, self.turn_boost * TURN_BOOST_UP)
+            self.dead_turns += 1
+            if self.dead_turns == DEAD_TURNS_WARN:
+                # 2026-11-30: the power bank on the motor driver switched itself off and the robot
+                # sat there 'turning' for minutes with the person frozen in the image
+                self.events.append(('no_power', 'The wheels are not moving the robot: check motor power '
+                                                '(is the power bank on?) and the wheels.'))
+            log.info('turn %+.2f -> %+.2f: next turns x%.2f', before, x, self.turn_boost)
+            return
+        self.dead_turns = 0
         log.info('turn %+.2f -> %+.2f: next turns x%.2f', before, x, self.turn_boost)
 
     def _toward(self, x):
@@ -208,6 +240,9 @@ class Follower:
             self.driving = False
             self.pulse_until = min(self.pulse_until, now)
             self.status = 'waiting for safety'
+            return STOP
+        if self.mission == 'wiggle' and (front_edge or back_edge):
+            self.stop('Edge during celebration: stopped')   # its queued spins skip the edge checks below
             return STOP
         # Recheck safety on EVERY control tick, including during pulses and
         # between camera frames. A new range sample must stop an old drive command.

@@ -49,6 +49,8 @@ class Application:
         self.hint_until = 0.0
         self.follow_blocked = False   # set after a search gives up; cleared when someone is seen
         self.came_over = False        # approach needs a return after acknowledgement or break expiry
+        self.lifted_since = None      # both edge groups off the table (picked up) since this time
+        self.placed_since = None      # back on the table after a real lift, since this time
         self.follower_seen_state = None
         self.follow_choice = None     # None = user never pressed the Follow button; else their choice
         # Phone check-in (focus): the phone coach decides WHEN; the follower does the moving.
@@ -305,6 +307,40 @@ class Application:
         self.follower.start('face', now)
         return True
 
+    LIFT_MIN = 0.5       # s with front AND back off the table that counts as picked up (not a bump)
+    PLACE_SETTLE = 1.0   # s back on the table before reacting (let it be set down and let go)
+
+    def _check_placed(self, now):
+        """Picked up and put down (maybe somewhere else): forget where it was and face the user
+        again. A running come/follow drives over from the new spot; otherwise just turn to face."""
+        front, back = self.motors.front_edge, self.motors.back_edge
+        if front and back:
+            self.lifted_since = self.lifted_since or now
+            self.placed_since = None
+            return
+        if self.lifted_since is None:
+            return
+        if self.placed_since is None:                 # first tick back on the table
+            if now - self.lifted_since < self.LIFT_MIN:
+                self.lifted_since = None              # a bump or a flicker, not a lift
+            else:
+                self.placed_since = now
+            return
+        if front or back:                             # set down at an edge: wait until it's on the table
+            self.placed_since = now
+            return
+        if now - self.placed_since < self.PLACE_SETTLE or self.motors.inhibited:
+            return
+        self.lifted_since = self.placed_since = None
+        self.came_over = False                        # moved away by hand: nothing to back away from
+        if self.companion.state == State.SLEEPING:
+            return
+        log.info('Put back down: facing the user again')
+        if self.follower.active and self.follower.mission in ('come', 'follow'):
+            self.follower.placed(now)                 # drive over again from the new spot
+        elif not self.follower.active:
+            self.face_person('put back down', now, explicit=True)
+
     CHECKIN_STAY = 8.0   # s the robot stays by the user after a phone check-in, then backs away
 
     def start_checkin(self, kind, now):
@@ -405,7 +441,11 @@ class Application:
             elif state == State.BREAK:
                 self.follower.start('come', now)       # come over and remind them to take a break
             elif state == State.CELEBRATION and self.config.celebrate_wiggle:
-                self.follower.start('wiggle', now)
+                if self.follower.near_edge(now) or self.motors.front_edge or self.motors.back_edge:
+                    # starting a mission would also cancel an edge back-off half way (2026-11-30 fall)
+                    log.info('Celebration wiggle skipped: at a desk edge')
+                else:
+                    self.follower.start('wiggle', now)
             elif state in (State.IDLE, State.GREETING, State.WAITING) and self.follower.mission == 'follow':
                 self.follower.stop('Parked')
         if state == State.FOCUS and self.follower.active and self.follower.mission != 'retreat':
@@ -473,6 +513,7 @@ class Application:
             if not self.follow and c.state in (State.GREETING, State.BREAK):
                 self.face_person('arrival' if c.state == State.GREETING else 'break', now)
         self._update_follower_mission(before, now, detected)
+        self._check_placed(now)
         phone_nudge = self.phone_coach.update(person, focusing=self.companion.state == State.FOCUS,
                                               paused=self.companion.timer.paused_remaining is not None,
                                               now=now, last_motion=self.last_moving, blocked=self.motors.inhibited or self.motors.front_edge or self.motors.back_edge)

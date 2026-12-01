@@ -67,7 +67,7 @@ IN3, IN4 = 13, 19                  # right motor
 EN = 25                            # ENA + ENB joined, PWM speed
 SPEED = 1.0                        # 0-1
 LEFT_TRIM = 1.0                    # 0-1 power scale per side. The left wheel is weak -> robot drifts left,
-RIGHT_TRIM = 0.78                  #   so the right side is turned down to match. Tune with 'straight' mode.
+RIGHT_TRIM = 0.925                 #   so the right side is turned down to match. Tune with 'straight' mode.
 LEFT_INVERT = False                # set True if the left wheel spins the wrong way
 RIGHT_INVERT = False
 
@@ -96,27 +96,27 @@ CAM_W, CAM_H = 640, 360            # 16:9 like the IMX708 sensor (full view). Bi
 CAM_ROTATE_180 = True              # True if the camera is mounted upside down (it is: checked 2026-11-29)
 CAM_MIRROR = False                 # flips the image left/right (only affects steering + saved images)
 TURN_INVERT = False                # only used if the automatic steering check can't decide (measured by steer 2026-11-29)
-FOLLOW_TARGET_CM = 25              # stop when the HC-SR04 reads closer than this
+FOLLOW_TARGET_CM = 45              # stop when the HC-SR04 reads closer than this (25 drove it to the desk edge)
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
-PERSON_CLOSE_FRAC = 0.8            # ...or when a whole-body PERSON box fills this much of the frame width
+PERSON_CLOSE_FRAC = 0.65           # ...or when a whole-body PERSON box fills this much of the frame width
 CENTER_DEADBAND = 0.35             # detect mode only: LEFT / CENTER / RIGHT labels
-FOLLOW_SPEED = 1.0                 # motor power during follow moves (0-1)
-KICK_TIME = 0.2                    # s of full power at the start of each move to break static friction
+FOLLOW_SPEED = 0.5                 # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
+KICK_TIME = 0.1                    # s of full power at the start of each move to break static friction
                                    #   (0.12 was too short on the weak 5 V motor supply)
-TURN_PULSE = 0.40                  # s per steering nudge when the person is at the image edge
-TURN_PULSE_MIN = 0.22              # s per nudge when they're just off-center (scaled in between)
+TURN_PULSE = 0.30                  # s per steering nudge when the person is at the image edge
+TURN_PULSE_MIN = 0.15              # s per nudge when they're just off-center (scaled in between)
 # Adaptive turn length (same as the project's follow.py): on the weak 5 V supply most turns didn't
 # rotate the robot and fixed long ones overshot. The next fresh sighting after a turn shows what it
 # did: no movement -> next turns longer, swung past the centre -> shorter.
-TURN_BOOST_MIN, TURN_BOOST_MAX = 0.6, 2.5
+TURN_BOOST_MIN, TURN_BOOST_MAX = 0.6, 1.5
 TURN_BOOST_UP, TURN_BOOST_DOWN = 1.4, 0.7
 TURN_NO_MOVE = 0.06                # |change in x| below this after a turn = the robot didn't rotate
 TURN_CENTRED = 0.15                # past the centre by more than this after a turn = overshoot
 STALE_DRIVE = 0.6                  # s driving without a NEW detection (tracker only holding the box) -> stop and look
-SEARCH_PULSE = 0.35                # s per search step (shorter only clicks the motors on the 5 V supply)
+SEARCH_PULSE = 0.20                # s per search step (was 0.35 when the motors ran off the Pi 5 V pin)
 SEARCH_SETTLE = 0.6                # s to wait after a search step (autofocus/exposure catch up) before looking
 SEARCH_LOOKS = 6                   # frames checked after each search step before turning again
-PEEK_PULSE = 0.40                  # s per start-up peek turn: nobody ahead -> look left, then right, then search
+PEEK_PULSE = 0.25                  # s per start-up peek turn: nobody ahead -> look left, then right, then search
 PEEK_LOOKS = SEARCH_LOOKS          # frames checked at each side of the peek
 MAYBE_LOOKS = 8                    # a single possible sighting -> stay still this many more frames to confirm
 SONAR_PERSON_CM = 150              # distance sensor sees something within this straight ahead = maybe a person
@@ -140,12 +140,12 @@ DISPLAY_FLIP = False               # True if the screen is mounted upside down
 SHOW_CAT_IN_FOLLOW = True          # follow mode shows the cat on the screen (set False to run without)
 SPRITE_DIRS = [str(ROOT / "assets" / "cats")]
 FORWARD_PULSE = 0.35               # (park/steer checks only now - following drives continuously)
-STEER_GAIN = 2.0                   # how hard it steers toward the person while driving (higher = sharper)
-STEER_MAX = 0.8                    # inside wheel never fully stops (one wheel alone can't pivot it)
-TURN_SLOWDOWN = 0.5                # forward speed drops by up to this fraction while curving, so the turn wins
+STEER_GAIN = 1.2                   # how hard it steers toward the person while driving (higher = sharper)
+STEER_MAX = 0.5                    # inside wheel never fully stops (one wheel alone can't pivot it)
+TURN_SLOWDOWN = 0.3                # forward speed drops by up to this fraction while curving, so the turn wins
 LOST_TURN_X = 0.3                  # lost them while driving, last seen this far off-centre: turn that way at once
 MIN_DUTY = 0.30                    # wheel power below this stalls the motor, so it's treated as stopped
-EDGE_BACKOFF = 0.60                # s to reverse after a front edge (longer = backs up further)
+EDGE_BACKOFF = 0.80                # s to reverse after a front edge (longer = backs up further)
 LOST_TIMEOUT = 1.5                 # s without a detection before searching
 SEARCH = True                      # turn in small steps to look for someone when nobody is seen
 FOLLOW_SECONDS = 120               # follow mode stops itself after this

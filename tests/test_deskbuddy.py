@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 from deskbuddy.behaviors import Companion, State
 from deskbuddy.camera import Person
 from deskbuddy.config import Config, load_config
-from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS
+from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS, DEAD_TURNS_WARN
 from deskbuddy.motors import MockMotorDriver, MotorController, Motion, STOP
 from deskbuddy.safety import SafetyMonitor
 from deskbuddy.sensors import SensorReading
@@ -239,8 +239,9 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(centred.left, centred.right)
         off = self.f.update(person(0.3, 0.2), reading(0.9, 0.2), 0.2)
         self.assertGreater(off.left, 0)
-        self.assertLess(off.right, 0.3 * off.left)          # person right: right wheel nearly stopped
-        self.assertGreater(off.right, 0)                    # ...but never reverses or fully stops
+        self.assertLess(off.right, 0.8 * off.left)          # person right: curves right
+        self.assertGreater(off.right, 0.4 * off.left)       # ...but the inner wheel keeps turning
+        # (2026-11-30: a nearly stopped inner wheel stalled on the power bank and the robot zigzagged)
 
     def test_lost_off_the_side_while_driving_turns_that_way(self):
         self.f.start('follow', 0)
@@ -442,6 +443,48 @@ class FollowerTests(unittest.TestCase):
         inverted.start('follow', 0)
         m = inverted.update(person(-0.4, .1), reading(.9, .1), .1)
         self.assertGreater(m.left, m.right)
+
+    def test_wiggle_stops_on_any_edge(self):
+        for edge in ({'front_edge': True}, {'back_edge': True}):
+            self.f.start('wiggle', 0)
+            self.assertEqual(self.f.update(person(), reading(1), 0, **edge), STOP)
+            self.assertFalse(self.f.active)
+
+    def test_placed_forgets_the_desk_edge_and_drives_again(self):
+        self.f.start('come', 0)
+        self.f.update(person(0, .1), reading(1.0, .1), .1)
+        self.f.update(person(0, .2), reading(1.0, .2), .2, front_edge=True)   # stops at once...
+        self.f.update(person(0, .25), reading(1.0, .25), .25, front_edge=True)  # ...then backs off
+        self.assertEqual(self.f.stay, 'edge')                 # would only face from now on
+        self.f.placed(3.0)                                    # picked up, put down further away
+        self.assertIsNone(self.f.stay)
+        self.assertFalse(self.f.near_edge(3.0))
+        m = self.f.update(person(0, 3.1), reading(1.0, 3.1), 3.1)
+        self.assertTrue(m.left > 0 and m.right > 0)           # drives over again
+
+    def test_warns_when_turns_never_move_the_image(self):
+        self.f.start('face', 0)
+        self.f.turn_from_x = None
+        for _ in range(DEAD_TURNS_WARN):
+            self.f.turn_from_x = -0.45
+            self.f._learn_turn(-0.45)                         # turned, but the person didn't move
+        self.assertIn('no_power', [kind for kind, _ in self.f.drain_events()])
+        self.f.turn_from_x = -0.45
+        self.f._learn_turn(-0.10)                             # it moved: counter resets
+        self.assertEqual(self.f.dead_turns, 0)
+
+    def test_near_edge_after_front_edge(self):
+        self.assertFalse(self.f.near_edge(0))
+        self.f.start('come', 0)
+        self.f.update(person(0, .1), reading(1.0, .1), .1)
+        self.f.update(person(0, .2), reading(1.0, .2), .2, front_edge=True)   # stops at once...
+        self.f.update(person(0, .25), reading(1.0, .25), .25, front_edge=True)  # ...then backs off
+        self.assertTrue(self.f.near_edge(.3))             # backing off
+        self.f.stop('done')
+        self.f.stay = None
+        self.f.status = 'done'
+        self.assertTrue(self.f.near_edge(5))              # still inside the guard window
+        self.assertFalse(self.f.near_edge(20))
 
 
 class DirectionalCliffTests(unittest.TestCase):
@@ -854,6 +897,54 @@ class ApplicationTests(unittest.TestCase):
         self.assertIsNone(a.follower.mission)
         a._update_follower_mission(State.CELEBRATION, time.monotonic(), True)
         self.assertIsNone(a.follower.mission)
+
+    def test_put_back_down_faces_the_user_again(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.companion.state = State.IDLE                        # awake (it sleeps at start-up)
+        a.came_over = True
+        t = time.monotonic()
+        a.motors.front_edge = a.motors.back_edge = True       # picked up
+        a._check_placed(t)
+        a._check_placed(t + .2)
+        a.motors.front_edge = a.motors.back_edge = False      # bump-length lifts are ignored...
+        a._check_placed(t + .3)
+        self.assertIsNone(a.lifted_since)
+        a.motors.front_edge = a.motors.back_edge = True       # ...a real lift is not
+        a._check_placed(t + 1)
+        a._check_placed(t + 2)
+        a.motors.front_edge = a.motors.back_edge = False      # put down somewhere else
+        a._check_placed(t + 2.1)
+        self.assertNotEqual(a.follower.mission, 'face')       # waits until it has been let go
+        a._check_placed(t + 3.2)
+        self.assertEqual(a.follower.mission, 'face')
+        self.assertFalse(a.came_over)                         # nothing to back away from now
+
+    def test_put_back_down_during_come_drives_over_again(self):
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.companion.state = State.IDLE
+        a.follower.start('come', time.monotonic())
+        a.follower.stay = 'edge'
+        t = time.monotonic()
+        a.motors.front_edge = a.motors.back_edge = True
+        a._check_placed(t)
+        a.motors.front_edge = a.motors.back_edge = False
+        a._check_placed(t + 1)
+        a._check_placed(t + 2.1)
+        self.assertEqual(a.follower.mission, 'come')
+        self.assertIsNone(a.follower.stay)
+
+    def test_no_celebration_wiggle_at_desk_edge(self):
+        # 2026-11-30: a wiggle right after a front edge cancelled the back-off and spun it off the desk
+        a = self.app
+        self.assertTrue(a.safety.reset())
+        a.follow = True
+        a.companion.interact('focus', time.monotonic())
+        a.follower.edge_times = [time.monotonic()]       # just backed off a desk edge
+        self.tick_for(.25)
+        self.assertEqual(a.companion.state, State.CELEBRATION)
+        self.assertNotEqual(a.follower.mission, 'wiggle')
 
 
 class HardwareAdapterTests(unittest.TestCase):
