@@ -54,7 +54,7 @@ class Config:
     phone_followup_seconds: float = 15
     phone_clear_seconds: float = 5
     phone_ack_seconds: float = 20
-    phone_cooldown_seconds: float = 60
+    phone_cooldown_seconds: float = 10
     phone_min_frames: int = 4
     phone_approach_seconds: float = 2
     autonomy_enabled: bool = False

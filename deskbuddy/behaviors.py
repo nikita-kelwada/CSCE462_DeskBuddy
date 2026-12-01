@@ -60,6 +60,7 @@ class Companion:
         # the website button) so they know when to lock back in. The cue repeats until then.
         self.focus_pending = False
         self.next_ready_cue = 0.0
+        self.focus_pending_since = None
         self.break_pending = False    # focus over: break waits for the user's tap to start
         self._break_after_focus = False
         self.sessions = 0
@@ -90,6 +91,7 @@ class Companion:
         self.alert_until = 0.0
         self.focus_pending = False
         self.break_pending = False
+        self.focus_pending_since = None
         if state != State.CELEBRATION:
             self.celebrate_then_break = False
         if state == State.FOCUS and not self._next_round:
@@ -243,11 +245,14 @@ class Companion:
                     return
                 if not self.focus_pending:            # next round waits for a tap
                     self.focus_pending = True
+                    self.focus_pending_since = now
                     self.alert_until = 0.0
                     self.next_ready_cue = now
                 if now >= self.next_ready_cue:
                     self.sounds.append('focus_ready')
-                    self.next_ready_cue = now + self.READY_CUE_SECONDS
+                    fast = (self.focus_pending_since is not None and
+                            now - self.focus_pending_since < self.config.break_alert_seconds)
+                    self.next_ready_cue = now + (self.BREAK_CUE_FAST if fast else self.READY_CUE_SECONDS)
             elif self.cycle and self.cycles > 1:
                 self.series_completed += 1            # last break of the series: celebrate, then idle
                 self.transition(State.CELEBRATION, now)

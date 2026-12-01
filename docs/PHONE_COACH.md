@@ -44,7 +44,7 @@ proof of attention. No claim of measured recognition accuracy is made.
   processing, ambiguous/no-person, expired, failed, and ready phone observations.
 - The first qualifying detection sends a notice and `phone_reminder` hiss while
   staying parked. If positive detection continues, a second reminder is eligible
-  **15 seconds later**. After that follow-up, reminders are quiet for **60 seconds**;
+  **15 seconds later**. After that follow-up, reminders are quiet for **10 seconds**;
   camera assessment continues throughout. If the phone remains visible, another
   cue cycle can start after that quiet period. The focus timer keeps running.
 - Five seconds of distinct, clear person-visible frames with no phone ends the

@@ -50,7 +50,7 @@
   "phone_miss_grace_seconds": 20,
   "phone_grace_seconds": 0,
   "phone_min_frames": 1,
-  "phone_cooldown_seconds": 60,
+  "phone_cooldown_seconds": 10,
   "camera_width": 640,
   "camera_height": 360,
   "camera_hz": 8,
