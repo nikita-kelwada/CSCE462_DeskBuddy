@@ -28,9 +28,13 @@ class EmrecanPhoneDetector:
                                    cv.BORDER_CONSTANT, value=(114, 114, 114))
         self.net.setInput(cv.dnn.blobFromImage(padded, 1/255., swapRB=True))
         raw = self.net.forward()
-        if raw.ndim != 3 or raw.shape[:2] != (1, 5) or not np.isfinite(raw).all():
-            raise ValueError(f'Expected single-class Emrecan YOLO output (1,5,N), got {raw.shape}')
-        predictions = raw[0].T
+        # YOLOv8/11 output (1, 4+classes, N). Emrecan: 1 class (phone_usage). A YOLO11n fine-tuned
+        # from COCO weights (phonetraining/1) keeps all 80 classes: phone = 'cell phone', class 67.
+        classes = raw.shape[1] - 4 if raw.ndim == 3 else 0
+        phone = 0 if classes == 1 else 67 if classes == 80 else None
+        if raw.ndim != 3 or raw.shape[0] != 1 or phone is None or not np.isfinite(raw).all():
+            raise ValueError(f'Expected YOLO output (1,5,N) or (1,84,N), got {raw.shape}')
+        predictions = raw[0].T[:, [0, 1, 2, 3, 4 + phone]]
         peak = float(predictions[:, 4].max(initial=0))
         boxes, scores = [], []
         for cx, cy, bw, bh, score in predictions[predictions[:, 4] >= self.threshold]:

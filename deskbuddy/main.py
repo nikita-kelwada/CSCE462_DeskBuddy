@@ -595,6 +595,17 @@ class Application:
                      self.companion.state.value, detected, person.x, reading.distance_m,
                      self.motors.output, self.follower.status if self.follow else 'off',
                      self.safety.reason or 'ready')
+            if self.phone_coach.active(now) and hasattr(self.camera, 'phone_diagnostics'):
+                # Why a phone reminder is / isn't happening: the scan only runs while focus is on,
+                # safety is ready (motors not inhibited) and the robot has been still for a moment.
+                scan = getattr(self.camera, 'phone_scan', None)
+                why = ('' if scan else ' (safety stop: ' + str(self.safety.reason) + ')' if self.motors.inhibited
+                       else ' (robot moved)' if scan is False else '')
+                d = self.camera.phone_diagnostics()
+                log.info('phone: scan=%s%s coach=%s/%s evidence=%s people=%s boxes=%s best=%.2f/%.2f | %s',
+                         'on' if scan else 'OFF', why, self.phone_coach.status, self.phone_coach.phase,
+                         self.phone_coach.frames, d.get('people'), d.get('phones'), d.get('peak_score') or 0.0,
+                         d.get('threshold') or 0.0, d.get('message', ''))
             self.last_status = now
 
     def run(self, duration=None, demo=False):

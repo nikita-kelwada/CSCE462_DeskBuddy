@@ -119,8 +119,8 @@ class EmrecanIntegrationTests(unittest.TestCase):
         blob = net.setInput.call_args.args[0]
         np.testing.assert_allclose(blob[0, :, 320, 320], np.array([30, 20, 10])/255, atol=1e-6)
         np.testing.assert_allclose(blob[0, :, 0, 0], 114/255, atol=1e-6)
-        net.forward.return_value = np.zeros((1, 84, 1), dtype=np.float32)
-        with self.assertRaisesRegex(ValueError, 'single-class'):
+        net.forward.return_value = np.zeros((1, 11, 1), dtype=np.float32)    # 7 classes: unknown layout
+        with self.assertRaisesRegex(ValueError, 'Expected YOLO output'):
             detector.detect(frame)
 
     def test_configured_model_replaces_nanodet_phone_boxes_and_respects_scan_gate(self):
@@ -150,6 +150,55 @@ class EmrecanIntegrationTests(unittest.TestCase):
             self.assertIsNotNone(detector.detect(frame))  # person tracking remains usable
             self.assertIsNone(detector.phone_visible)
             self.assertFalse(detector.phone_diagnostics()['available'])
+        finally:
+            detector.close()
+
+    def test_reads_a_coco_80_class_yolo_export_as_class_67(self):
+        # Nikita's fine-tuned YOLO11n keeps the COCO head: (1, 84, N), cell phone = class 67
+        from deskbuddy.phone_detector import EmrecanPhoneDetector
+        detector = EmrecanPhoneDetector.__new__(EmrecanPhoneDetector)
+        import cv2
+        detector.cv, detector.np, detector.threshold = cv2, np, .45
+        raw = np.zeros((1, 84, 3), dtype=np.float32)
+        raw[0, :4, 0] = [320, 320, 60, 120]
+        raw[0, 4 + 67, 0] = .8                  # phone
+        raw[0, :4, 1] = [100, 320, 60, 120]
+        raw[0, 4 + 0, 1] = .9                   # a person: must not count as a phone
+        detector.net = Mock(forward=Mock(return_value=raw))
+        found, peak = detector.detect(np.zeros((360, 640, 3), dtype=np.uint8))
+        self.assertAlmostEqual(peak, .8, places=5)
+        self.assertEqual(len(found), 1)
+        self.assertGreater(found[0][0], 250)    # the phone box, not the person box
+
+    def test_phone_anywhere_in_view_counts_but_not_on_the_table(self):
+        user = (0, 0, 330, 240, .9)                                  # the table hides the body below y=240
+        held_aside = (500, 60, 60, 100, .7)                          # off to the side, above the table
+        on_table = (450, 250, 80, 40, .9)                            # lying on the desk
+        self.assertEqual(PersonDetector.phone_in_view([user], [held_aside], 360), (True, .7))
+        self.assertEqual(PersonDetector.phone_in_view([user], [on_table], 360), (False, 0.0))
+        self.assertEqual(PersonDetector.phone_in_view([user], [on_table, held_aside], 360), (True, .7))
+        self.assertEqual(PersonDetector.phone_in_view([], [held_aside], 360), (None, 0.0))   # nobody there
+
+    def test_background_people_do_not_block_the_phone_check(self):
+        # 2026-12-01: tiny people across the lab (and a partner beside the user) made every
+        # frame 'multiple people', so the phone check never ran (phone=None)
+        config = load_config(ROOT/'config.deskbuddy.json')
+        detector = PersonDetector(config)
+        try:
+            people = [(0, 0, 330, 300, .9), (480, 0, 150, 350, .8), (460, 160, 30, 70, .6)]  # user, partner, far away
+            def body_detect(frame):
+                detector.person.people = people
+                return people
+            detector.person.detect = body_detect
+            detector.yunet = None
+            detector.phone_scan = True
+            detector.phone_detector.detect = Mock(return_value=([(100, 80, 60, 90, .8)], .8))
+            detector.detect(np.zeros((360, 640, 3), dtype=np.uint8))
+            self.assertTrue(detector.phone_visible)                      # assessed for the biggest person
+            self.assertEqual(detector.phone_diagnostics()['people'], 1)
+            people[:] = [(460, 160, 30, 70, .6)]                         # only someone far away
+            detector.detect(np.zeros((360, 640, 3), dtype=np.uint8))
+            self.assertIsNone(detector.phone_visible)
         finally:
             detector.close()
 

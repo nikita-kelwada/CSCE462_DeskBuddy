@@ -425,6 +425,8 @@ class PersonDetector:
         self.person = None
         self.phone_backend = config.phone_backend
         self.phone_timeout = config.phone_timeout
+        self.min_person_width = config.presence_min_width
+        self.phone_people = []
         self.phone_detector = self.phone_worker = None
         self.phone_timestamp = None
         self.phone_error = None
@@ -492,6 +494,19 @@ class PersonDetector:
                       and y-.05*h <= b[1]+b[3]/2 <= y+1.1*h]
         return bool(associated), max(associated, default=0.0)
 
+    @staticmethod
+    def phone_in_view(people, phones, frame_height):
+        """Emrecan rule (2026-12-01, agreed with the team): while the user is at the desk, a phone
+        ANYWHERE in view counts (held off to the side too), except one lying on the table. The robot
+        sits on the desk, so the table hides the user's body: the bottom of their body box is the
+        table line, and a phone whose centre is at or below it is on the table."""
+        if len(people) != 1:
+            return None, 0.0
+        _, y, _, h = people[0][:4]
+        table = min(y + h, frame_height) - 0.02 * frame_height
+        held = [b[4] for b in phones if b[1] + b[3] / 2 < table]
+        return bool(held), max(held, default=0.0)
+
     def boost(self, frame):
         cv2 = self.cv2
         l, a, b = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2LAB))
@@ -500,8 +515,9 @@ class PersonDetector:
     def phone_diagnostics(self):
         if self.person is None:
             return {'available': False, 'message': 'Phone detection needs the person vision backend.'}
-        people, phones = self.person.people, self.person.phones
         backend = getattr(self, 'phone_backend', 'nanodet')
+        people = getattr(self, 'phone_people', []) if backend == 'emrecan' else self.person.people
+        phones = self.person.phones
         error = getattr(self, 'phone_error', None)
         state = getattr(self, 'phone_state', None)
         if error:
@@ -520,7 +536,8 @@ class PersonDetector:
         elif not phones:
             message = 'The model has no phone boxes above the detection threshold.'
         elif not self.phone_visible:
-            message = 'Phone detected outside the person area; it is not associated with you.'
+            message = ('Phone is on the table (below your body box); it does not count.' if backend == 'emrecan'
+                       else 'Phone detected outside the person area; it is not associated with you.')
         else:
             message = 'Phone detected near the person.'
         return {'available': not bool(error), 'message': message, 'people': len(people), 'phones': len(phones),
@@ -530,7 +547,18 @@ class PersonDetector:
                 'observation_timestamp': getattr(self, 'phone_timestamp', None),
                 'scan_state': state, 'observation_age_seconds': getattr(self, 'phone_age', None)}
 
+    def main_person(self, people, frame_width):
+        """The user = the biggest body box. People narrower than presence_min_width (far across the
+        room) don't count, and a smaller person beside the user is ignored: 2026-12-01 the lab
+        behind the desk always had 1-3 tiny people in view, so the 'exactly one person' rule
+        skipped nearly every phone check (phone=None)."""
+        near = [p for p in people if p[2] >= getattr(self, 'min_person_width', 0.0) * frame_width]
+        if len(near) > 1 and near[1][2] * near[1][3] >= 0.8 * near[0][2] * near[0][3]:
+            return near[:2]                     # two people about the same size: still ambiguous
+        return near[:1]
+
     def _scan_emrecan(self, frame, people, timestamp):
+        people = self.phone_people = self.main_person(people, frame.shape[1])
         self.person.phones, self.person.phone_peak_score = [], 0.
         self.phone_timestamp = 0.  # no completed inference; never substitute the newer person-frame time
         self.phone_visible, self.phone_confidence = None, 0.
@@ -570,7 +598,7 @@ class PersonDetector:
         self.phone_state = 'ready'
         self.phone_timestamp = observed
         self.person.phones, self.person.phone_peak_score = phones, peak
-        self.phone_visible, self.phone_confidence = self.associate_phone(source_people, phones)
+        self.phone_visible, self.phone_confidence = self.phone_in_view(source_people, phones, frame.shape[0])
 
     def close(self):
         return self.phone_worker.close() if self.phone_worker is not None else True
