@@ -813,7 +813,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, self.server.dashboard.snapshot())
         if path == '/api/lofi-stream':
             timestamp = str(int(time.time()))
-            key = bytes.fromhex('8007b54e4f870c49595590e095478e63')
+            # The Lilo-Fi player signs with TextEncoder(streamKey), i.e. UTF-8 bytes
+            # of the key string. Decoding it as hex produces an invalid stream signature.
+            key = '8007b54e4f870c49595590e095478e63'.encode('utf-8')
             signature = hmac.new(key, timestamp.encode(), hashlib.sha256).hexdigest()
             stream = ('https://azurecloud.pvtwebs.com/listen/lilo/main-czk-xlf-qzv'
                       f'?t={timestamp}&s={signature}')

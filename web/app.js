@@ -4,21 +4,34 @@ const $ = id => document.getElementById(id);
 let state=null,receivedAt=0,busy=false,selectedMode='focus',connected=false,currentView='desk';
 let rewardSignature='';
 let taskSignature='',historySignature='',eventSignature='',lastEventId=null,audioContext=null,noticeTimer;
-let lofiUrl='',lofiGesture=false,lofiEnabled=localStorage.getItem('deskbuddy-lofi-enabled')!=='false';
+let lofiUrl='',lofiGesture=false,lofiPriming=false,lofiFetchPending=false,lofiRetryAfter=0,lofiEnabled=localStorage.getItem('deskbuddy-lofi-enabled')!=='false';
+function primeLofi(){
+  const audio=$('lofi-audio');if(!lofiEnabled||!audio.src||lofiPriming)return;
+  audio.muted=true;lofiPriming=true;
+  audio.play().then(()=>{if(!(lofiEnabled&&state?.state==='focus'&&!state.paused))audio.pause();})
+    .catch(()=>{}).finally(()=>{audio.muted=false;lofiPriming=false;});
+}
 function syncLofi(allowStart=false){
   const audio=$('lofi-audio'),focused=state?.state==='focus'&&!state.paused,shouldPlay=lofiEnabled&&focused;
-  if(allowStart){
-    lofiGesture=true;
-    if(!focused&&lofiEnabled&&audio.src){audio.muted=true;audio.play().then(()=>audio.pause()).catch(()=>{});}
-  }
+  if(allowStart){lofiGesture=true;if(!focused){primeLofi();return;}}
   if(!shouldPlay){audio.pause();return;}
   audio.muted=false;audio.volume=.18;
   if(!audio.src&&lofiUrl)audio.src=lofiUrl;
   if(lofiGesture)audio.play().catch(()=>{$('lofi-status').textContent='Focus is active. Start it once from this page to allow music.';});
 }
-async function refreshLofi(){
-  try{const response=await timedFetch('/api/lofi-stream');if(!response.ok)throw new Error();const result=await response.json();lofiUrl=result.url;if(!$('lofi-audio').src)$('lofi-audio').src=lofiUrl;if(lofiGesture)syncLofi();}
-  catch{$('lofi-status').textContent='Lo-fi stream is unavailable right now.';}
+async function refreshLofi(force=false){
+  if(lofiFetchPending||(!force&&Date.now()<lofiRetryAfter))return;
+  lofiFetchPending=true;lofiRetryAfter=Date.now()+15000;
+  try{
+    const response=await timedFetch('/api/lofi-stream');
+    if(response.status===401){$('lofi-status').textContent='Pair DeskBuddy to enable lo-fi during focus.';return;}
+    if(!response.ok)throw new Error();
+    const result=await response.json();lofiUrl=result.url;
+    if(!$('lofi-audio').src||$('lofi-audio').paused)$('lofi-audio').src=lofiUrl;
+    $('lofi-status').textContent=lofiEnabled?'Lo-fi is ready. Music plays during focus and pauses during breaks.':'Lo-fi is off.';
+    if(lofiGesture){if(state?.state==='focus'&&!state.paused)syncLofi();else primeLofi();}
+  }catch{$('lofi-status').textContent='Lo-fi stream is unavailable right now. Retrying shortly.';}
+  finally{lofiFetchPending=false;}
 }
 async function timedFetch(url,options={},milliseconds=5000){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),milliseconds);
@@ -52,6 +65,7 @@ function clock(seconds){const n=Math.max(0,Math.ceil(seconds));return `${String(
 function accept(next){
   state=next;receivedAt=performance.now();connectionStatus(!next.error,next.error?'Controller stopped':'Connected');
   syncLofi();
+  if(!lofiUrl)refreshLofi();
   const hardware=next.mode==='hardware',liveCamera=next.camera_mode==='live',r=next.robot;
   $('ack-button').hidden=!next.alert&&!next.focus_pending;
   const ackLabel=next.focus_pending?`Start focus round ${next.cycle+1}`:next.break_running?'Acknowledge break':'Start break';
@@ -291,11 +305,13 @@ $('lofi-enabled').checked=lofiEnabled;
 $('lofi-enabled').addEventListener('change',()=>{
   lofiEnabled=$('lofi-enabled').checked;localStorage.setItem('deskbuddy-lofi-enabled',String(lofiEnabled));
   $('lofi-status').textContent=lofiEnabled?'On by default. Music pauses during breaks.':'Lo-fi is off.';
-  if(lofiEnabled&&!lofiUrl)refreshLofi();syncLofi(true);
+  if(lofiEnabled&&!lofiUrl)refreshLofi(true);syncLofi(true);
 });
 $('lofi-audio').volume=.18;
-$('lofi-audio').addEventListener('error',()=>{if(lofiEnabled){lofiUrl='';refreshLofi();}});
-refreshLofi();
+$('lofi-audio').addEventListener('waiting',()=>{if(lofiEnabled&&state?.state==='focus'&&!state.paused)$('lofi-status').textContent='Buffering Lilo-Fi…';});
+$('lofi-audio').addEventListener('playing',()=>{$('lofi-status').textContent='Lilo-Fi is playing during focus.';});
+$('lofi-audio').addEventListener('stalled',()=>{if(lofiEnabled)$('lofi-status').textContent='Lilo-Fi stream stalled. Trying to reconnect…';});
+$('lofi-audio').addEventListener('error',()=>{if(lofiEnabled){lofiUrl='';refreshLofi(true);}});
 // Renewable manual leases. Every stop has a newer sequence than its renewals.
 // randomUUID is unavailable on ordinary HTTP Wi-Fi origins in mobile browsers.
 const driveClient=typeof crypto.randomUUID==='function' ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
@@ -374,7 +390,7 @@ function setView(view){
 for(const b of document.querySelectorAll('.view-tabs [data-view]'))b.addEventListener('click',()=>setView(b.dataset.view));
 $('pair-dialog').addEventListener('cancel',e=>e.preventDefault());
 $('pair-form').addEventListener('submit',async e=>{
-  e.preventDefault();const b=e.submitter;b.disabled=true;$('pair-error').textContent='';
+  e.preventDefault();lofiGesture=true;const b=e.submitter;b.disabled=true;$('pair-error').textContent='';
   try{const response=await timedFetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:$('pair-code').value.trim()})});const result=await response.json();if(!response.ok)throw new Error(result.error);$('pair-code').value='';$('pair-dialog').close();const s=await timedFetch('/api/state');if(!s.ok)throw new Error('Pairing expired. Try again.');accept(await s.json());}catch(error){$('pair-error').textContent=error.message;}finally{b.disabled=false;}
 });
 async function poll(){
@@ -383,6 +399,7 @@ async function poll(){
   finally{setTimeout(poll,700);}
 }
 for(const b of document.querySelectorAll('[data-drive]'))b.disabled=true;
+document.addEventListener('pointerdown',()=>{if(lofiEnabled){lofiGesture=true;if(state?.state!=='focus')primeLofi();}},{capture:true});
 setView(new URLSearchParams(location.search).get('view')==='hardware'?'robot':'desk');
 setInterval(updateTimer,250);poll();
 
