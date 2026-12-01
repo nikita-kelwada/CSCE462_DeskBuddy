@@ -117,7 +117,7 @@ class Companion:
         elif state == State.IDLE and previous == State.BREAK:
             self.sounds.append('break_over')
         self._break_after_focus = False
-        sound = {State.GREETING: 'greeting', State.FOCUS: 'focus_ready', State.BREAK: 'break_alert',
+        sound = {State.GREETING: 'greeting', State.FOCUS: 'excited', State.BREAK: 'break_alert',
                  State.CELEBRATION: 'celebration'}.get(state)
         if sound:
             self.sounds.append(sound)
