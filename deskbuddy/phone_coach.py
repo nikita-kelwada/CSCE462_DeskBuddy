@@ -64,11 +64,11 @@ class PhoneCoach:
             if self.allow_approach and not self.episode_approached:
                 self.approach_until = now + self.config.phone_approach_seconds
                 self.episode_approached = True
-            message = 'Focus follow-up: a phone is still being detected near you.'
+            message = 'Still seeing the phone. Put it away and get back to your focus.'
         else:
             self.phase = 'followup'
             self.followup_at = now + self.config.phone_followup_seconds
-            message = 'Focus check-in: sustained phone detection near you.'
+            message = 'Phone away for now—back to your focus.'
         self.status, self.message = 'reminded', message
         return message
 

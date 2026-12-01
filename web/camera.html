@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#efe3ce">
+  <title>DeskBuddy live camera</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/camera.js" defer></script>
+</head>
+<body>
+  <main class="camera-page">
+    <header><div><p class="eyebrow">DESKBUDDY DIAGNOSTICS</p><h1>Live camera</h1></div><a class="small-button" href="/">Back to DeskBuddy</a></header>
+    <p id="camera-status" class="camera-status" role="status">Connecting to the robot camera…</p>
+    <img id="camera-feed" class="camera-feed" alt="Live robot camera view with person detection overlay">
+    <div class="camera-detections">
+      <section class="panel"><div class="panel-title"><h2>Person</h2></div><p id="person-state" class="help">Waiting for camera status…</p></section>
+      <section class="panel"><div class="panel-title"><h2>Phone</h2></div><p id="phone-state" class="help">Waiting for camera status…</p></section>
+    </div>
+    <section class="panel"><div class="panel-title"><h2>Detection log</h2><span class="tiny-label">THIS CAMERA SESSION</span></div><ul id="camera-log" class="camera-log"><li>Waiting for the first detection event.</li></ul></section>
+    <p class="help camera-note">Frames are served live from the robot camera and are not saved. Phone scanning runs while this page is open and the robot is parked; it pauses while the robot moves.</p>
+  </main>
+</body>
+</html>

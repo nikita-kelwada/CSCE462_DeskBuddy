@@ -716,6 +716,12 @@ class YuNetTracker:
         self.phone_debug = {'available': False, 'message': 'Waiting for the first camera frame.'}
         self.moving = False   # set by the controller: skip the slow contrast retry while driving
         self.phone_scan = False
+        self.preview_until = 0.0
+        self.preview_jpeg = None
+        self.preview_at = 0.0
+        self.preview_events = deque(maxlen=60)
+        self.preview_person_seen = False
+        self.preview_phone_seen = None
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name='vision', daemon=True)
 
@@ -727,7 +733,21 @@ class YuNetTracker:
             return self.latest
 
     def preview(self):
-        return None  # frames stay on the robot
+        """Request a short-lived, low-rate JPEG from the existing camera worker."""
+        now = time.monotonic()
+        with self.lock:
+            self.preview_until = now + 2.0
+            if self.preview_jpeg is None or now - self.preview_at > 1.5:
+                return None
+            return self.preview_jpeg
+
+    def detection_events(self):
+        with self.lock:
+            return list(self.preview_events)
+
+    def _preview_event(self, message):
+        with self.lock:
+            self.preview_events.append({'at': time.time(), 'message': message})
 
     def phone_diagnostics(self):
         with self.lock:
@@ -740,6 +760,7 @@ class YuNetTracker:
             try:
                 camera = PiCamera(self.config)
                 detector, tracker = PersonDetector(self.config, async_phone=True), Tracker()
+                preview_encoded_at = 0.0
                 log.info('Vision running (%s)', 'NanoDet person' + (' + YuNet face' if detector.yunet else '')
                          if detector.person else 'YuNet' if detector.yunet else 'Haar')
                 while not self.stop_event.is_set():
@@ -747,10 +768,24 @@ class YuNetTracker:
                     frame = camera.frame()
                     if frame is None:
                         raise RuntimeError('Camera frame read failed')
+                    with self.lock:
+                        preview_active = started < self.preview_until
                     detector.retry = not self.moving
-                    detector.phone_scan = self.phone_scan and not self.moving
+                    detector.phone_scan = (self.phone_scan or preview_active) and not self.moving
                     raw = detector.detect(frame, timestamp=started)
                     hit = tracker.update(raw)
+                    person_seen = hit is not None
+                    if person_seen != self.preview_person_seen:
+                        self._preview_event('Person detected' if person_seen else 'Person no longer detected')
+                        self.preview_person_seen = person_seen
+                    phone_seen = detector.phone_visible
+                    if phone_seen is not None and phone_seen != self.preview_phone_seen:
+                        score = detector.phone_confidence
+                        label = 'Phone use detected' if phone_seen else 'Phone use not detected'
+                        if phone_seen:
+                            label += f' ({score:.0%} confidence)'
+                        self._preview_event(label)
+                        self.preview_phone_seen = phone_seen
                     width = frame.shape[1]
                     phone_timestamp = detector.phone_timestamp if self.config.phone_backend == 'emrecan' else None
                     face =detector.face_seen if detector.person is not None else (raw is not None and raw[4] == 'face')
@@ -766,6 +801,29 @@ class YuNetTracker:
                     with self.lock:
                         self.latest = person
                         self.phone_debug = dict(detector.phone_diagnostics(), timestamp=started)
+                    if preview_active and started - preview_encoded_at >= 0.4:
+                        preview = frame.copy()
+                        cv2 = detector.cv2
+                        if hit:
+                            x, y, box_w, box_h, kind = hit
+                            x, y, box_w, box_h = map(int, (x, y, box_w, box_h))
+                            cv2.rectangle(preview, (x, y), (x + box_w, y + box_h), (80, 210, 110), 2)
+                            cv2.putText(preview, 'PERSON', (x, max(18, y - 7)), cv2.FONT_HERSHEY_SIMPLEX,
+                                        0.55, (80, 210, 110), 2, cv2.LINE_AA)
+                        diag = detector.phone_diagnostics()
+                        phone = diag.get('associated')
+                        phone_label = ('PHONE USE: DETECTED' if phone is True else
+                                       'PHONE USE: NOT DETECTED' if phone is False else
+                                       'PHONE SCAN: PAUSED' if diag.get('scan_state') == 'paused' else
+                                       'PHONE SCAN: CHECKING')
+                        cv2.putText(preview, phone_label, (10, 24), cv2.FONT_HERSHEY_SIMPLEX,
+                                    0.55, (50, 210, 240), 2, cv2.LINE_AA)
+                        ok, encoded = cv2.imencode('.jpg', preview, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+                        if ok:
+                            with self.lock:
+                                self.preview_jpeg = encoded.tobytes()
+                                self.preview_at = time.monotonic()
+                        preview_encoded_at = started
                     hz = self.config.camera_hz
                     if detector.phone_scan and self.config.phone_scan_hz:
                         hz = self.config.phone_scan_hz     # phone check running: track slower, phone model gets the CPU

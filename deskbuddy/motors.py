@@ -7,6 +7,8 @@ import time
 
 log = logging.getLogger(__name__)
 
+WHEEL_SPEED_LEVELS = (0.52, 0.54, 0.56, 0.58, 0.60)
+
 
 @dataclass(frozen=True)
 class Motion:
@@ -111,6 +113,7 @@ class MotorController:
         # Directional cliff interlock (cliff_mode='directional'), as in diagnostics.py:
         # a front edge forbids any wheel turning forward, a back edge any wheel turning backward.
         self.front_edge = self.back_edge = False
+        self.speed_limit = WHEEL_SPEED_LEVELS[0]
         # After a cliff sensor clears, keep blocking that direction for edge_hold_seconds: at the
         # lip a sensor can flicker edge/table and let the robot creep forward again (2026-12-01).
         self.front_hold_until = self.back_hold_until = -math.inf
@@ -129,6 +132,12 @@ class MotorController:
         back = self.back_edge or now < self.back_hold_until
         return ((front and (motion.left > 0 or motion.right > 0)) or
                 (back and (motion.left < 0 or motion.right < 0)))
+
+    def set_speed_limit(self, value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not any(math.isclose(value, level, abs_tol=1e-6) for level in WHEEL_SPEED_LEVELS):
+            raise ValueError('Choose one of the five wheel speed levels.')
+        with self.lock:
+            self.speed_limit = float(value)
 
     def set_edges(self, front, back):
         """Called by the safety worker / GPIO edge callback. Brakes at once if now unsafe."""
@@ -196,6 +205,9 @@ class MotorController:
 
     def command(self, motion, now):
         with self.lock:
+            # One dashboard limit applies equally to manual and autonomous wheel commands.
+            motion = Motion(max(-self.speed_limit, min(self.speed_limit, motion.left)),
+                            max(-self.speed_limit, min(self.speed_limit, motion.right)))
             values = (motion.left, motion.right)
             if any(not math.isfinite(v) or abs(v) > 1 for v in values):
                 self.emergency_stop()

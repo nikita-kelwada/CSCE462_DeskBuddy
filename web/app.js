@@ -4,6 +4,22 @@ const $ = id => document.getElementById(id);
 let state=null,receivedAt=0,busy=false,selectedMode='focus',connected=false,currentView='desk';
 let rewardSignature='';
 let taskSignature='',historySignature='',eventSignature='',lastEventId=null,audioContext=null,noticeTimer;
+let lofiUrl='',lofiGesture=false,lofiEnabled=localStorage.getItem('deskbuddy-lofi-enabled')!=='false';
+function syncLofi(allowStart=false){
+  const audio=$('lofi-audio'),focused=state?.state==='focus'&&!state.paused,shouldPlay=lofiEnabled&&focused;
+  if(allowStart){
+    lofiGesture=true;
+    if(!focused&&lofiEnabled&&audio.src){audio.muted=true;audio.play().then(()=>audio.pause()).catch(()=>{});}
+  }
+  if(!shouldPlay){audio.pause();return;}
+  audio.muted=false;audio.volume=.18;
+  if(!audio.src&&lofiUrl)audio.src=lofiUrl;
+  if(lofiGesture)audio.play().catch(()=>{$('lofi-status').textContent='Focus is active. Start it once from this page to allow music.';});
+}
+async function refreshLofi(){
+  try{const response=await timedFetch('/api/lofi-stream');if(!response.ok)throw new Error();const result=await response.json();lofiUrl=result.url;if(!$('lofi-audio').src)$('lofi-audio').src=lofiUrl;if(lofiGesture)syncLofi();}
+  catch{$('lofi-status').textContent='Lo-fi stream is unavailable right now.';}
+}
 async function timedFetch(url,options={},milliseconds=5000){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),milliseconds);
   try{return await fetch(url,{...options,signal:controller.signal});}finally{clearTimeout(timer);}
@@ -35,6 +51,7 @@ $('date').textContent=new Date().toLocaleDateString(undefined,{weekday:'short',m
 function clock(seconds){const n=Math.max(0,Math.ceil(seconds));return `${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;}
 function accept(next){
   state=next;receivedAt=performance.now();connectionStatus(!next.error,next.error?'Controller stopped':'Connected');
+  syncLofi();
   const hardware=next.mode==='hardware',liveCamera=next.camera_mode==='live',r=next.robot;
   $('ack-button').hidden=!next.alert&&!next.focus_pending;
   const ackLabel=next.focus_pending?`Start focus round ${next.cycle+1}`:next.break_running?'Acknowledge break':'Start break';
@@ -45,6 +62,7 @@ function accept(next){
   for(const b of document.querySelectorAll('[data-robot="phone"],[data-robot="face"],[data-robot="person"],[data-robot="camera_fault"],[data-robot^="target_"]'))b.hidden=liveCamera;
   $('range').textContent=r.range_valid&&r.distance!=null?`${r.distance.toFixed(2)} m`:'Unavailable';
   $('left-wheel').textContent=`${Math.round(r.left*100)}%`;$('right-wheel').textContent=`${Math.round(r.right*100)}%`;
+  if(document.activeElement!==$('wheel-speed')){const level=r.wheel_speed_level??1;$('wheel-speed').value=level;$('wheel-speed-value').textContent=`Level ${level} · ${Math.round((r.wheel_speed_limit??0.52)*100)}%`;$('wheel-speed').setAttribute('aria-valuetext',`Level ${level}, ${Math.round((r.wheel_speed_limit??0.52)*100)} percent wheel power`);}
   $('safety-title').textContent=next.error?'Controller stopped':r.inhibited?'Movement locked':'Controls enabled';
   $('safety-reason').textContent=next.error||r.reason||'Safety sensors healthy.';
   $('safety-status').classList.toggle('ready',!r.inhibited&&!next.error);
@@ -230,6 +248,7 @@ function updateTimer(){
   if($('study-progress').textContent!==progress)$('study-progress').textContent=progress;
 }
 $('timer-main').addEventListener('click',()=>{if(!state)return;
+  if(state.focus_pending||state.state==='focus'&&state.paused||!['focus','break'].includes(state.state)&&selectedMode==='focus')syncLofi(true);
   if(state.break_pending||state.focus_pending)return command('robot',{action:'acknowledge'});   // same as a tap
   const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
 $('timer-settings-open').addEventListener('click',openTimerSettings);
@@ -268,6 +287,15 @@ function chime(){
   for(const [offset,frequency]of [[0,659],[.15,880]]){const oscillator=audioContext.createOscillator(),gain=audioContext.createGain();oscillator.frequency.value=frequency;gain.gain.setValueAtTime(0,now+offset);gain.gain.linearRampToValueAtTime(.08,now+offset+.02);gain.gain.exponentialRampToValueAtTime(.001,now+offset+.14);oscillator.connect(gain);gain.connect(audioContext.destination);oscillator.start(now+offset);oscillator.stop(now+offset+.15);}
 }
 $('browser-sound').addEventListener('change',()=>{if($('browser-sound').checked){const Audio=window.AudioContext||window.webkitAudioContext;if(Audio){audioContext||=new Audio();audioContext.resume();chime();}}});
+$('lofi-enabled').checked=lofiEnabled;
+$('lofi-enabled').addEventListener('change',()=>{
+  lofiEnabled=$('lofi-enabled').checked;localStorage.setItem('deskbuddy-lofi-enabled',String(lofiEnabled));
+  $('lofi-status').textContent=lofiEnabled?'On by default. Music pauses during breaks.':'Lo-fi is off.';
+  if(lofiEnabled&&!lofiUrl)refreshLofi();syncLofi(true);
+});
+$('lofi-audio').volume=.18;
+$('lofi-audio').addEventListener('error',()=>{if(lofiEnabled){lofiUrl='';refreshLofi();}});
+refreshLofi();
 // Renewable manual leases. Every stop has a newer sequence than its renewals.
 // randomUUID is unavailable on ordinary HTTP Wi-Fi origins in mobile browsers.
 const driveClient=typeof crypto.randomUUID==='function' ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
@@ -312,7 +340,7 @@ $('drive-stop').addEventListener('click',()=>{if(driving) endDrive();else sendDr
 const driveKeys={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right'};
 document.addEventListener('keydown',event=>{
   if(currentView!=='robot')return;
-  if(event.target.closest('input,textarea,select,button,summary') || event.ctrlKey || event.metaKey || event.altKey) return;
+  if(event.target.closest('input,textarea,select,summary,[contenteditable="true"]') || event.ctrlKey || event.metaKey || event.altKey) return;
   if(event.code==='Space'){event.preventDefault();endDrive();command('robot',{action:'stop'});return;}
   const direction=driveKeys[event.key];if(!direction)return;
   event.preventDefault();if(event.repeat)return;
@@ -323,6 +351,15 @@ document.addEventListener('keyup',event=>{if(event.key===keyboardDrive)endDrive(
 window.addEventListener('blur',endDrive);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)endDrive();});
 window.addEventListener('pagehide',endDrive);
+$('wheel-speed').addEventListener('input',()=>{
+  const level=Number($('wheel-speed').value),power=50+2*level;
+  $('wheel-speed-value').textContent=`Level ${level} · ${power}%`;
+  $('wheel-speed').setAttribute('aria-valuetext',`Level ${level}, ${power} percent wheel power`);
+});
+$('wheel-speed').addEventListener('change',async()=>{
+  const saved=await command('movement',{wheel_speed_level:Number($('wheel-speed').value)});
+  if(!saved&&state){const level=state.robot.wheel_speed_level??1,power=Math.round((state.robot.wheel_speed_limit??0.52)*100);$('wheel-speed').value=level;$('wheel-speed-value').textContent=`Level ${level} · ${power}%`;}
+});
 window.addEventListener('offline',()=>connectionStatus(false,'Disconnected'));
 window.addEventListener('resize',endDrive);
 

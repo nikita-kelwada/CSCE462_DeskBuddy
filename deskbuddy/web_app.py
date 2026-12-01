@@ -1,5 +1,7 @@
 """Local productivity dashboard and robot API. No third-party web dependencies."""
 import argparse
+import hashlib
+import hmac
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,6 +24,7 @@ from .avatars import AVATARS, avatar_for
 from .rewards import Rewards
 from .config import load_config
 from .main import Application
+from .motors import WHEEL_SPEED_LEVELS
 
 from .paths import ROOT
 
@@ -53,6 +56,7 @@ class Dashboard:
             CREATE TABLE IF NOT EXISTS phone_sessions (token TEXT PRIMARY KEY, until REAL NOT NULL);
         ''')
         self.rewards = Rewards(self.db)
+        wheel_speed_limit = WHEEL_SPEED_LEVELS[0]
         for key, value in self.db.execute('SELECT key, value FROM settings'):
             if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
                 setattr(config, key, value)
@@ -62,6 +66,9 @@ class Dashboard:
                 config.focus_goal_seconds = value
             elif key in ('display_mirror','display_rotate_180') and value in (0,1):
                 setattr(config,key.removeprefix('display_'),bool(value))
+            elif key == 'wheel_speed_limit' and math.isfinite(value):
+                wheel_speed_limit = next((level for level in WHEEL_SPEED_LEVELS
+                                          if math.isclose(value, level, abs_tol=1e-6)), wheel_speed_limit)
         try:
             config.validate(hardware)
             self.app = Application(config, hardware=hardware, headless=not display, mute=not sound,
@@ -69,6 +76,7 @@ class Dashboard:
         except BaseException:
             self.db.close()
             raise
+        self.app.motors.set_speed_limit(wheel_speed_limit)
         self.app.follow = config.follow_enabled
         self.display_requested = display
         self.display_error = None
@@ -338,7 +346,11 @@ class Dashboard:
                               'range_valid': ranges.valid, 'person': person.detected,
                               'face_visible': person.face_visible,
                               'phone_detection': a.camera.phone_diagnostics() if hasattr(a.camera, 'phone_diagnostics') else None,
+                              'camera_events': a.camera.detection_events() if hasattr(a.camera, 'detection_events') else [],
                               'drive_limit': a.config.forward_speed,
+                              'wheel_speed_limit': a.motors.speed_limit,
+                              'wheel_speed_level': next(i + 1 for i, value in enumerate(WHEEL_SPEED_LEVELS)
+                                                        if value == a.motors.speed_limit),
                               'manual_active': now < a.manual_until,
                               'reverse_allowed': not a.hardware or a.config.rear_verified,
                               'camera_valid': person.valid and now - person.timestamp <= a.config.camera_timeout,
@@ -370,6 +382,16 @@ class Dashboard:
                 # Old clients cannot override it by sending a speed field.
                 a.drive(direction, now, min(a.config.forward_speed, a.config.reverse_speed, a.config.turn_speed))
                 self.drive_owner = None if direction == 'stop' else client
+            elif path == '/api/movement':
+                level = data.get('wheel_speed_level')
+                if type(level) is not int or not 1 <= level <= len(WHEEL_SPEED_LEVELS):
+                    raise ValueError('Choose a wheel speed level from 1 to 5.')
+                value = WHEEL_SPEED_LEVELS[level - 1]
+                a.motors.set_speed_limit(value)
+                self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                                ('wheel_speed_limit', float(value)))
+                self.db.commit()
+                a.notify('settings', f'Wheel speed set to level {level} ({round(value * 100)}%).')
             elif path == '/api/display':
                 action = data.get('action')
                 if action in ('open','close'):
@@ -761,7 +783,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', cookie)
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' https://azurecloud.pvtwebs.com; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -789,11 +811,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, {'error': 'Pair this phone using the code shown on the robot screen.'})
         if path == '/api/state':
             return self.send(200, self.server.dashboard.snapshot())
+        if path == '/api/lofi-stream':
+            timestamp = str(int(time.time()))
+            key = bytes.fromhex('8007b54e4f870c49595590e095478e63')
+            signature = hmac.new(key, timestamp.encode(), hashlib.sha256).hexdigest()
+            stream = ('https://azurecloud.pvtwebs.com/listen/lilo/main-czk-xlf-qzv'
+                      f'?t={timestamp}&s={signature}')
+            return self.send(200, {'url': stream})
         if path == '/api/camera.jpg':
-            return self.send(404, {'error': 'Camera images are not exposed by the web app.'})
+            camera = self.server.dashboard.app.camera
+            frame = camera.preview() if hasattr(camera, 'preview') else None
+            if frame is None:
+                return self.send(503, {'error': 'Waiting for a live camera frame.'})
+            return self.send(200, frame, 'image/jpeg')
         files = {'/': ('index.html', 'text/html; charset=utf-8'),
                  '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-                 '/style.css': ('style.css', 'text/css; charset=utf-8')}
+                 '/style.css': ('style.css', 'text/css; charset=utf-8'),
+                 '/camera': ('camera.html', 'text/html; charset=utf-8'),
+                 '/camera.js': ('camera.js', 'text/javascript; charset=utf-8')}
         files['/fonts/PixelifySans.ttf'] = ('fonts/PixelifySans.ttf','font/ttf')
         if path.startswith('/avatars/'):
             parts = path.split('/')

@@ -132,8 +132,8 @@ class CatEffects:
         small = max(22, min(38, height // 11))
 
         if state == 'greeting':
-            self.bubble(pygame, surface, 'Welcome back!' if companion.greeting_kind == 'welcome back' else 'Hi!',
-                        cat_rect, CYAN)
+            text = 'Welcome back!' if companion.greeting_kind == 'welcome back' else 'Welcome to DeskBuddy!'
+            self.bubble(pygame, surface, text, cat_rect, CYAN, size=max(20, min(32, height // 12)))
             for i in range(4):
                 a = t * 3 + i * math.pi / 2
                 self.sparkle(pygame, surface, round(cat_rect.centerx + math.cos(a) * cat_rect.width * .6),

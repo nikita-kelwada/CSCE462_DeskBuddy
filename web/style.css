@@ -43,3 +43,23 @@
 .shop-rules{margin-top:24px;max-width:760px}.shop-intro{margin-top:-6px}
 @media(max-width:740px){.view-tabs{display:flex;justify-content:space-between;gap:0}.view-tabs button{padding-left:10px;padding-right:10px}.view-tabs .tab-icon{display:none}.companion-summary{padding:14px;gap:10px;flex-wrap:wrap}.companion-summary .small-button{margin-left:auto}.companion-details strong{font-size:24px}.xp-balance strong{font-size:26px}.avatar-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.avatar-card{padding:20px 10px}.avatar-card h2{font-size:23px}.avatar-card .small-button{font-size:11px}.avatar-needed{font-size:10px}}
 @media(prefers-reduced-motion:reduce){.avatar-preview{animation:none}}
+
+/* Larger status labels stay readable on the laptop and on narrow mobile screens. */
+.connection{font-size:13px;gap:10px}
+#connection{font-size:13px;font-weight:600;color:#705c46}
+.mode-tag,.mode-pill{font-size:12px;padding:6px 9px}
+.camera-page{max-width:1040px;margin:0 auto}
+.camera-page header{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:20px}
+.camera-page h1{font-size:32px}
+.camera-feed{width:100%;min-height:220px;max-height:70vh;object-fit:contain;background:#211f1b;border:2px solid #d7c2a9}
+.camera-status{font-size:14px;font-weight:600;margin:12px 0;color:#705c46}
+.camera-detections{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:15px 0}
+.camera-detections .panel{padding:15px}
+.camera-log{max-height:230px;overflow:auto;list-style:none;padding:0;margin:0}
+.camera-log li{padding:8px 0;border-bottom:1px solid #eee2ce;font-size:12px}
+.camera-log time{display:inline-block;min-width:76px;color:#9b8c70;font-variant-numeric:tabular-nums}
+.camera-note{margin-top:14px}
+.camera-link{display:inline-flex;align-items:center;border:2px solid var(--line);box-shadow:0 3px 0 #c5ac92;background:var(--cream)}
+.lofi-panel .help{margin:12px 0}
+@media(max-width:740px){.connection{font-size:11px;gap:7px}.connection #connection{font-size:11px;max-width:none}.mode-tag,.mode-pill{font-size:10px;padding:5px 6px}.camera-detections{grid-template-columns:1fr}.camera-page header{align-items:flex-start;flex-direction:column}.camera-page h1{font-size:28px}}
+@media(max-width:370px){.app-header{flex-wrap:wrap;min-height:auto;row-gap:5px}.app-header .brand{order:1}.app-header .mobile-stop{order:2;margin-left:auto}.app-header .moving-tag{order:3}.app-header .connection{display:flex;order:4;flex:1 0 100%;margin:0;font-size:10px}.app-header .connection #connection{font-size:10px}.view-tabs{top:94px}}
