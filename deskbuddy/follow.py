@@ -45,8 +45,13 @@ PEEK_PULSE = 0.25        # s per peek turn at the start (bigger than a search st
 PEEK_LOOKS = SEARCH_LOOKS  # frames checked at each side of the peek
 # (direction, frames to look afterwards): left, back to centre, right, back to centre
 PEEK = ((-1, PEEK_LOOKS), (1, 0), (1, PEEK_LOOKS), (-1, 0))
-STEER_GAIN = 1.2         # how hard to curve per unit of image offset (x = -1 left edge .. +1 right edge)
-STEER_MAX = 0.5          # inside wheel never fully stops (one wheel alone can't pivot this robot)
+STEER_GAIN = 0.3         # how hard to curve per unit of image offset (x = -1 left edge .. +1 right edge).
+                         # 2026-12-01: 0.5 drove an S: the camera is ~0.35 s behind, so a strong correction
+                         # keeps going after it already points at the person (x -0.5 -> +0.4 overshoot)
+STEER_MAX = 0.25         # inside wheel never fully stops (one wheel alone can't pivot this robot)
+STEER_RATE = 1.0        # steering can change by at most this much per second: a slow merge, not a swerve
+STEER_DEADBAND = 0.12   # |x| below this counts as centred: drive dead straight (no weaving)
+TURN_POWER = 0.75       # turning in place needs more push than driving (0.5 pivots barely rotated)
 TURN_SLOWDOWN = 0.3      # forward speed drops by up to this fraction while curving, so the turn wins
 DEAD_TURNS_WARN = 4      # this many turns in a row with no movement at all = no motor power
 FACE_TIMEOUT = 8.0       # 'face' mission: stop trying after this long (nobody to face)
@@ -58,7 +63,9 @@ STALE_DRIVE = 0.6        # s of driving without a NEW detection (tracker only ho
                          # and look: the detector misses blurry frames while moving
 LOST_TURN_X = 0.3        # lost them while driving, last seen this far off-centre: turn that way at once
 FACE_DEADBAND = 0.25     # while staying, re-face only if further off than this
-TURN_IN_PLACE_X = 0.45   # person further off-centre than this: turn in place (both wheels) before driving.
+TURN_IN_PLACE_DRIVING_X = 0.7   # already rolling: keep curving gently unless they're nearly out of frame
+AIM_X = 0.25             # before driving: turn in place until the person is within this of the centre,
+                         # then drive straight at them (the diagonal, not an S of curves)
                          # Measured on the robot: one wheel alone can't pivot it (curving left it stuck).
 LOST_TIMEOUT = 1.5       # s without detection before searching
 LOST_NEAR_M = 0.60       # lost them up close: something this near ahead = it's them
@@ -80,6 +87,7 @@ class Follower:
         self.queue = deque()
         self.turn_boost = 1.0     # learned turn-length multiplier: kept across missions (same robot/surface)
         self.dead_turns = 0       # turns in a row that didn't move the image at all
+        self.steer, self.steer_at = 0.0, 0.0   # current (eased) steering while driving
         self.turn_from_x = None   # x when the last turn started; judged at the next fresh sighting
         self._reset(0.0)
 
@@ -101,6 +109,7 @@ class Follower:
         self.search_started = None
         self.edge_times = []
         self.edge_handled = False
+        self.edge_latched = False  # a front edge was seen while moving forward: back off next
         self.peek = []              # start-up wiggle steps still to do
         self.last_x = 0.0           # where the person was last seen in the image
         self.lost_turned = False    # already turned toward where they vanished
@@ -116,6 +125,7 @@ class Follower:
         at, or having already arrived) so a running come/follow drives over again from here."""
         self.stay, self.stay_since = None, now
         self.edge_times, self.edge_handled = [], False
+        self.edge_latched = False
         self.approached = self.driving = False
         self.drive_motion = STOP
         self.pulse_until = self.settle_until = now
@@ -175,7 +185,7 @@ class Follower:
 
     def _spin(self, direction):
         """Turn in place: direction +1 = the search direction, -1 = the other way."""
-        s = self.config.follow_speed
+        s = max(self.config.follow_speed, TURN_POWER)
         turn = Motion(s, -s) if direction > 0 else Motion(-s, s)
         return Motion(-turn.left, -turn.right) if self.config.turn_invert else turn
 
@@ -204,9 +214,25 @@ class Follower:
         self.dead_turns = 0
         log.info('turn %+.2f -> %+.2f: next turns x%.2f', before, x, self.turn_boost)
 
+    def _back_off(self, now):
+        """Front edge: back straight off it once, then only face the person (never drive forward again)."""
+        self.edge_latched = False
+        self.edge_handled = True
+        self.driving = False
+        self.queue.clear()
+        self.edge_times = [t for t in self.edge_times if now - t < 5] + [now]
+        if len(self.edge_times) >= EDGE_STUCK_COUNT:
+            self._finish('stuck', 'Front edge keeps triggering: check the front cliff sensors.')
+            return STOP
+        self.events.append(('edge', 'Desk edge ahead: backing off.'))
+        self.stay, self.stay_since = 'edge', now
+        self.status = 'edge'
+        s = max(self.config.follow_speed, TURN_POWER)
+        return self._pulse(Motion(-s, -s), EDGE_BACKOFF, FACE_SETTLE, now)
+
     def _toward(self, x):
         """Wheel command that turns toward a person at image offset x."""
-        s = self.config.follow_speed
+        s = max(self.config.follow_speed, TURN_POWER)
         left = Motion(s, -s) if self.config.turn_invert else Motion(-s, s)
         return left if x < 0 else Motion(-left.left, -left.right)
 
@@ -254,6 +280,10 @@ class Follower:
             self.pulse_until = self.settle_until = now
             self.queue.clear()
             self.status = 'at edge'
+            if front_edge and not back_edge and not self.edge_handled:
+                # Reverse on this very tick (it used to wait one tick, ~0.1 s, and tipped over the lip).
+                # The back-off also covers a one-reading flicker at the edge (2026-12-01).
+                return self._back_off(now)
             return STOP
         if current != STOP:
             camera_ok = person.valid and 0 <= now - person.timestamp <= self.config.camera_timeout
@@ -295,20 +325,13 @@ class Follower:
             self.driving = False
             return STOP
 
-        # Front edge: back off once, then only face the person (never drive forward again).
-        if front_edge and not self.edge_handled:
-            self.edge_handled = True
-            self.edge_times = [t for t in self.edge_times if now - t < 5] + [now]
-            if len(self.edge_times) >= EDGE_STUCK_COUNT:
-                self._finish('stuck', 'Front edge keeps triggering: check the front cliff sensors.')
-                return STOP
-            self.events.append(('edge', 'Desk edge ahead: backing off.'))
-            self.stay, self.stay_since = 'edge', now
-            self.status = 'edge'
+        # Front edge (now, or latched from a brief reading): back off once, then only face the person.
+        if (front_edge or self.edge_latched) and not self.edge_handled:
             if back_edge:
+                self.edge_latched, self.edge_handled = False, True
+                self.stay, self.stay_since, self.status = 'edge', now, 'edge'
                 return STOP
-            s = self.config.follow_speed
-            return self._pulse(Motion(-s, -s), EDGE_BACKOFF, FACE_SETTLE, now)
+            return self._back_off(now)
         if not front_edge:
             self.edge_handled = False
 
@@ -411,12 +434,14 @@ class Follower:
             self.driving = False
             self.status = 'at edge'
             return STOP
-        if abs(x) > TURN_IN_PLACE_X:
+        if abs(x) > (TURN_IN_PLACE_DRIVING_X if self.driving else AIM_X):
             self.status = 'turning to you'
             strength = min(1.0, (abs(x) - FACE_DEADBAND) / (1 - FACE_DEADBAND))
             return self._turn(x, TURN_PULSE_MIN + (TURN_PULSE - TURN_PULSE_MIN) * strength,
                                FACE_SETTLE, now)
-        self.drive_motion = self._curve(x)
+        if not self.driving:
+            self.steer, self.steer_at = 0.0, now     # start straight, then ease into the curve
+        self.drive_motion = self._curve(x, now)
         self.driving = self.approached = True
         self.status = 'driving'
         return self.drive_motion
@@ -447,11 +472,19 @@ class Follower:
         """Box width (fraction of the frame) that means 'arrived': a whole-body box is much wider than a face."""
         return self.config.person_close_frac if person.kind == 'person' else self.config.face_close_frac
 
-    def _curve(self, x):
-        """Drive forward curving toward a person at image offset x: the inside wheel slows a lot,
-        and the whole robot slows while turning so it swings round before they leave the frame."""
+    def _curve(self, x, now=None):
+        """Drive forward curving toward a person at image offset x. The steering eases toward its
+        target at STEER_RATE per second (like merging into a lane), so one camera frame can't swerve it."""
         sign = -1 if self.config.turn_invert else 1
-        steer = max(-STEER_MAX, min(STEER_MAX, x * STEER_GAIN)) * sign
+        aim = 0.0 if abs(x) < STEER_DEADBAND else x
+        target = max(-STEER_MAX, min(STEER_MAX, aim * STEER_GAIN)) * sign
+        if now is None:
+            steer = target
+        else:
+            dt = max(0.0, min(0.5, now - self.steer_at))
+            step = STEER_RATE * dt
+            steer = self.steer + max(-step, min(step, target - self.steer))
+            self.steer, self.steer_at = steer, now
         forward = self.config.follow_speed * (1 - TURN_SLOWDOWN * abs(steer))
         return Motion(min(1.0, forward * (1 + steer)), min(1.0, forward * (1 - steer)))
 

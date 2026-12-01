@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 from deskbuddy.behaviors import Companion, State
 from deskbuddy.camera import Person
 from deskbuddy.config import Config, load_config
-from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS, DEAD_TURNS_WARN
+from deskbuddy.follow import Follower, PEEK, SEARCH_LOOKS, DEAD_TURNS_WARN, STEER_RATE, TURN_POWER, AIM_X
 from deskbuddy.motors import MockMotorDriver, MotorController, Motion, STOP
 from deskbuddy.safety import SafetyMonitor
 from deskbuddy.sensors import SensorReading
@@ -215,31 +215,107 @@ class FollowerTests(unittest.TestCase):
         self.c = Config(follow_target_m=0.25, search_timeout=5)
         self.f = Follower(self.c)
 
+
+    @staticmethod
+    def settle(f, x, t0, t1, dist=0.9, step=0.1):
+        """Feed one fresh frame per `step` s with the person at x: steering eases in (STEER_RATE)."""
+        m, t = None, t0
+        while t <= t1 + 1e-9:
+            m = f.update(person(x, t), reading(dist, t), t)
+            t = round(t + step, 6)
+        return m
     def test_drives_curving_toward_person_and_stops_at_target(self):
         self.f.start('follow', 0)
-        m = self.f.update(person(-0.4, 0.1), reading(0.9, 0.1), 0.1)
+        m = self.settle(self.f, -0.2, 0.1, 1.1)
         self.assertGreater(m.left, 0)
         self.assertGreater(m.right, m.left)             # person on the left: left wheel slower
-        m = self.f.update(person(0.0, 0.2), reading(0.2, 0.2), 0.2)
+        m = self.f.update(person(0.0, 1.2), reading(0.2, 1.2), 1.2)
         self.assertEqual(m, STOP)
         self.assertIn(('reached', 'Reached you.'), self.f.drain_events())
 
     def test_far_off_centre_turns_in_place_then_drives(self):
         self.f.start('follow', 0)
-        m = self.f.update(person(-0.73, 0.1), reading(0.75, 0.1), 0.1)
+        m = self.f.update(person(-0.8, 0.1), reading(0.75, 0.1), 0.1)
         self.assertEqual(m.left, -m.right)                 # both wheels: pivot toward the person
         self.assertGreater(m.right, 0)
-        t = 1.0                                            # after the pulse + settle
-        m = self.f.update(person(-0.3, t), reading(0.75, t), t)
+        m = self.settle(self.f, -0.2, 1.0, 1.8, dist=0.75)  # after the pulse + settle
         self.assertTrue(0 < m.left < m.right)              # nearly centred: drive, curving left
+
+    def test_keeps_curving_instead_of_stopping_to_turn_while_driving(self):
+        # 2026-12-01: stopping to spin at 0.45 off-centre made the approach choppy ('taking turns')
+        self.f.start('follow', 0)
+        self.f.update(person(-0.2, 0.1), reading(0.9, 0.1), 0.1)        # rolling
+        m = self.f.update(person(-0.6, 0.2), reading(0.9, 0.2), 0.2)    # they drift well off-centre
+        self.assertTrue(0 < m.left < m.right)              # still driving, curving left harder
+        m = self.f.update(person(-0.9, 0.3), reading(0.9, 0.3), 0.3)    # about to leave the frame
+        self.assertEqual(m.left, -m.right)                 # only now: turn in place
+
+    def test_one_reading_front_edge_still_backs_off(self):
+        # 2026-12-01: an edge seen for one tick at the lip stopped it, then it drove on into the edge
+        self.f.start('come', 0)
+        self.f.update(person(0, .1), reading(1.0, .1), .1)               # driving
+        self.f.update(person(0, .15), reading(1.0, .15), .15, front_edge=True)
+        m = self.f.update(person(0, .2), reading(1.0, .2), .2)           # sensor already clear again
+        self.assertTrue(m.left < 0 and m.right < 0)                      # ...but it backs off
+        self.assertEqual(self.f.stay, 'edge')                            # and never drives forward again
+        t = 2.0
+        m = self.f.update(person(0, t), reading(1.0, t), t)
+        self.assertFalse(m.left > 0 and m.right > 0)
+
+    def test_front_edge_reverses_on_the_same_tick(self):
+        # 2026-12-01: waiting one tick (~0.1 s) before reversing let it tip over the lip
+        self.f.start('come', 0)
+        self.f.update(person(0, .1), reading(1.0, .1), .1)                # driving
+        m = self.f.update(person(0, .15), reading(1.0, .15), .15, front_edge=True)
+        self.assertTrue(m.left < 0 and m.right < 0)
+        self.assertGreaterEqual(-m.left, TURN_POWER)                      # backs off with real push
+
+    def test_turns_in_place_use_turn_power(self):
+        self.f.start('follow', 0)
+        m = self.f.update(person(-0.95, .1), reading(.9, .1), .1)         # far off: pivot
+        self.assertEqual(m.left, -m.right)
+        self.assertAlmostEqual(abs(m.left), max(self.c.follow_speed, TURN_POWER))
+
+    def test_aims_first_then_drives_straight(self):
+        # 2026-12-01: curving from 0.5 off-centre drove an S (overshot to the other side). Now it turns
+        # in place to face them first, then drives straight: the diagonal, not an S.
+        self.f.start('follow', 0)
+        m = self.f.update(person(AIM_X + 0.1, 0.1), reading(0.9, 0.1), 0.1)
+        self.assertEqual(m.left, -m.right)                 # pivot to aim
+        self.assertGreater(m.left, 0)                      # ...to the right
+        m = self.settle(self.f, 0.05, 1.0, 2.0)            # now nearly centred
+        self.assertEqual(m.left, m.right)                  # dead straight
+        self.assertGreater(m.left, 0)
+
+    def test_no_steering_left_over_from_an_earlier_drive(self):
+        # 2026-12-01: a learned bias from a drive with the person off to the left kept it turning left
+        # on the next drive with them centred -> S-curve
+        self.f.start('follow', 0)
+        self.settle(self.f, -0.2, 0.1, 3.0)
+        self.f.start('follow', 4)
+        m = self.settle(self.f, -0.05, 4.1, 5.0)
+        self.assertEqual(m.left, m.right)
+
+    def test_steering_eases_in_like_a_lane_merge(self):
+        # 2026-12-01: full steering on the first frame swerved; now it builds up at STEER_RATE per second
+        self.f.start('follow', 0)
+        first = self.f.update(person(-0.2, 0.1), reading(0.9, 0.1), 0.1)
+        self.assertEqual(first.left, first.right)          # starts straight
+        prev = 0.0
+        for i in range(2, 12):
+            t = i / 10
+            self.f.update(person(-0.2, t), reading(0.9, t), t)
+            self.assertLessEqual(abs(self.f.steer - prev), STEER_RATE * 0.1 + 1e-9)
+            prev = self.f.steer
+        self.assertLess(self.f.steer, 0)                   # ...and does end up curving left
 
     def test_curves_harder_and_slows_when_off_centre(self):
         self.f.start('follow', 0)
         centred = self.f.update(person(0.0, 0.1), reading(0.9, 0.1), 0.1)
         self.assertEqual(centred.left, centred.right)
-        off = self.f.update(person(0.3, 0.2), reading(0.9, 0.2), 0.2)
+        off = self.settle(self.f, 0.3, 0.2, 1.5)
         self.assertGreater(off.left, 0)
-        self.assertLess(off.right, 0.8 * off.left)          # person right: curves right
+        self.assertLess(off.right, 0.9 * off.left)          # person right: curves right (gently)
         self.assertGreater(off.right, 0.4 * off.left)       # ...but the inner wheel keeps turning
         # (2026-11-30: a nearly stopped inner wheel stalled on the power bank and the robot zigzagged)
 
@@ -394,7 +470,8 @@ class FollowerTests(unittest.TestCase):
     def test_front_edge_backs_off_then_only_faces(self):
         self.f.start('follow', 0)
         self.f.update(person(0, .1), reading(1.0, .1), .1)
-        self.assertEqual(self.f.update(person(0, .2), reading(1.0, .2), .2, front_edge=True), STOP)
+        first = self.f.update(person(0, .2), reading(1.0, .2), .2, front_edge=True)
+        self.assertTrue(first.left < 0 and first.right < 0)  # reverses on the same tick (2026-12-01)
         back = self.f.update(person(0, .21), reading(1.0, .21), .21, front_edge=True)
         self.assertTrue(back.left < 0 and back.right < 0)
         self.assertEqual(self.f.stay, 'edge')
@@ -414,7 +491,8 @@ class FollowerTests(unittest.TestCase):
     def test_edge_cancels_turn_and_reverse_pulses(self):
         self.f.start('follow', 0)
         self.assertNotEqual(self.f.update(person(.8, .1), reading(1, .1), .1), STOP)
-        self.assertEqual(self.f.update(person(.8, .11), reading(1, .11), .11, front_edge=True), STOP)
+        first = self.f.update(person(.8, .11), reading(1, .11), .11, front_edge=True)
+        self.assertTrue(first.left < 0 and first.right < 0)  # cancels the turn and reverses at once
         reverse = self.f.update(person(0, .12), reading(1, .12), .12, front_edge=True)
         self.assertLess(reverse.left, 0)
         self.assertEqual(self.f.update(person(0, .13), reading(1, .13), .13, back_edge=True), STOP)
@@ -441,7 +519,7 @@ class FollowerTests(unittest.TestCase):
         self.assertTrue(first.left < 0 < first.right)
         inverted = Follower(Config(turn_invert=True))
         inverted.start('follow', 0)
-        m = inverted.update(person(-0.4, .1), reading(.9, .1), .1)
+        m = self.settle(inverted, -0.2, .1, 1.1)
         self.assertGreater(m.left, m.right)
 
     def test_wiggle_stops_on_any_edge(self):
@@ -514,6 +592,20 @@ class DirectionalCliffTests(unittest.TestCase):
         safety.check()
         self.assertEqual(motors.output, STOP)
         self.assertIn('lifted', safety.reason)
+
+    def test_lift_rearms_after_being_put_back_down(self):
+        # 2026-12-01: a latched 'lifted' fault froze the robot after every pick-up until a manual reset
+        c, motors, sensors, safety = self.make(auto_rearm=True)     # as in config.deskbuddy.json
+        safety.check(); time.sleep(.02)
+        self.assertTrue(safety.reset())
+        sensors.edges.update(front_left=True, rear_left=True)        # picked up
+        self.assertFalse(safety.check())
+        self.assertIn('lifted', safety.reason)
+        self.assertFalse(safety.latched)
+        sensors.edges.update(front_left=False, rear_left=False)      # back on the table
+        safety.check(); time.sleep(.02); safety.check()
+        self.assertEqual(safety.reason, '')                          # re-armed by itself
+        self.assertFalse(motors.inhibited)
 
     def test_auto_rearm_but_operator_stop_latches(self):
         c, motors, sensors, safety = self.make(auto_rearm=True)
@@ -967,7 +1059,11 @@ class HardwareAdapterTests(unittest.TestCase):
         en, in1, in2, in3, in4 = devices
         clock[0] = 1.0
         d.write(Motion(.5, .5))
-        self.assertEqual((in1.value, in3.value), (1.0, c.right_trim))   # kick: full (trimmed) power
+        if c.kick_seconds > 0:
+            self.assertEqual((in1.value, in3.value), (1.0, c.right_trim))   # kick: full (trimmed) power
+        else:   # robot profile: no kick on the AA pack (it jerked) -> straight to the asked power
+            self.assertAlmostEqual(in1.value, .5)
+            self.assertAlmostEqual(in3.value, .5 * c.right_trim)
         clock[0] = 1.2
         d.write(Motion(.5, .5))
         self.assertAlmostEqual(in1.value, .5)
@@ -981,8 +1077,9 @@ class HardwareAdapterTests(unittest.TestCase):
         d.write(STOP)
         self.assertTrue(all(p.value == 0 for p in (in1, in2, in3, in4, en)))     # then coast
         d.write(Motion(-.5, .5))
-        self.assertEqual((in1.value, in2.value), (0, 1.0))
-        self.assertEqual(in3.value, 1.0)                           # turning in place: kick is untrimmed
+        kick = 1.0 if c.kick_seconds > 0 else .5
+        self.assertEqual((in1.value, in2.value), (0, kick))
+        self.assertEqual(in3.value, kick)                          # turning in place: untrimmed
         clock[0] = 2.5
         d.write(Motion(-.5, .5))
         self.assertAlmostEqual(in2.value, .5)
