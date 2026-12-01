@@ -95,7 +95,8 @@ class Display:
             self.screen = pygame.display.set_mode((config.width, config.height))
         pygame.display.set_caption("Deskbuddy — cat display")
         self.canvas = pygame.Surface(self.screen.get_size())
-        self.font = pygame.font.Font(None, 22)
+        self.font_size = max(28, min(42, self.canvas.get_height() // 13))
+        self.font = pygame.font.Font(None, self.font_size)
         if character is not None:
             self.character = character
         else:
@@ -145,12 +146,17 @@ class Display:
             if companion.timer.paused_remaining is not None:
                 label += ' PAUSED'
         if not getattr(self.character, 'cat_only', False):
+            font_size = max(28, min(42, self.canvas.get_height() // 13))
+            if font_size != self.font_size:
+                self.font = pygame.font.Font(None, font_size)
+                self.font_size = font_size
             self.canvas.blit(self.font.render(label, True, CYAN), (18, 14))
             if safety_reason:
-                self.canvas.blit(self.font.render('STOP: ' + safety_reason, True, PINK), (18, self.canvas.get_height() - 28))
+                self.canvas.blit(self.font.render('STOP: ' + safety_reason, True, PINK),
+                                 (18, self.canvas.get_height() - self.font.get_height() - 8))
         if hint:
             # Drawn before any configured display transform so text and cat stay aligned.
-            size = max(16, min(30, self.canvas.get_height() // 14))
+            size = max(22, min(40, self.canvas.get_height() // 11))
             if getattr(self, 'hint_font_size', None) != size:
                 self.hint_font = self.pygame.font.Font(None, size)
                 self.hint_font_size = size

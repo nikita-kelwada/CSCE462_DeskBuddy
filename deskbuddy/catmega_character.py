@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .catmega_assets import load_catmega_assets, load_avatar_animations
 from .avatars import DEFAULT_AVATAR
-from .cat_effects import CatEffects
+from .cat_effects import CatEffects, GREEN
 from .pet_animation import PetAnimationBehavior
 from .display_overlays import DisplayNotifications, OverlayRenderer
 
@@ -108,4 +108,5 @@ class CatMegaCharacter:
         cat_rect = self.behavior.draw(surface, scale=scale, center=center)
         self.effects.draw(pygame, surface, companion, now, cat_rect)
         self.overlay_renderer.draw(surface,self.notifications,now=now,cat_rect=cat_rect,
-                                   focus_active=state == 'focus',remaining=companion.timer.remaining(now))
+                                   focus_active=state in ('focus','break'),remaining=companion.timer.remaining(now),
+                                   countdown_color=GREEN if state == 'break' else (228,238,228))

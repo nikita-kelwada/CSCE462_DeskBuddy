@@ -62,7 +62,7 @@ class CatEffects:
     # ------------------------------------------------------------ drawing helpers
     def bubble(self, pygame, surface, text, cat_rect, color=WHITE, size=None):
         w, h = surface.get_size()
-        size = size or max(18, min(34, h // 11))
+        size = size or max(24, min(48, h // 9))
         image = self.font(pygame, size).render(text, False, color)
         pad = max(4, size // 4)
         box = pygame.Rect(0, 0, image.get_width() + 2 * pad, image.get_height() + 2 * pad)
@@ -129,7 +129,7 @@ class CatEffects:
         t = now - companion.entered
         width, height = surface.get_size()
         unit = max(2, cat_rect.width // 32)
-        small = max(16, min(26, height // 14))
+        small = max(22, min(38, height // 11))
 
         if state == 'greeting':
             self.bubble(pygame, surface, 'Welcome back!' if companion.greeting_kind == 'welcome back' else 'Hi!',
@@ -157,10 +157,6 @@ class CatEffects:
                 self.label(pygame, surface, 'double tap to stop', (width // 2, height - small), WHITE, small)
             else:
                 self.bubble(pygame, surface, 'Stretch & rest your eyes', cat_rect, GREEN)
-            remaining = math.ceil(companion.timer.remaining(now))
-            if remaining > 0:
-                self.label(pygame, surface, f'break {remaining // 60:02}:{remaining % 60:02}',
-                           (width - 4 * small, small), GREEN, small)
         elif state == 'waiting':
             dy = round(math.sin(now * 2) * unit * 2)
             self.label(pygame, surface, '?', (cat_rect.right, cat_rect.top + dy), CYAN, max(36, height // 7))

@@ -76,18 +76,19 @@ class OverlayRenderer:
         self.cache[key] = (signature,image)
         return image
 
-    def draw(self, surface, notifications, *, now, cat_rect, focus_active=False, remaining=None):
+    def draw(self, surface, notifications, *, now, cat_rect, focus_active=False, remaining=None,
+             countdown_color=(228,238,228)):
         import pygame  # notification state itself works without Pygame installed
         if not pygame.font.get_init():
             pygame.font.init()
         width,height = surface.get_size()
         margin = max(8,round(min(width,height)*.03))
-        size = max(18,min(28,round(height*.055)))
+        size = max(22,min(38,round(height*.063)))
         self.last_rects = {}
         countdown = focus_countdown(focus_active,remaining)
         if countdown:
-            countdown_size = max(28,min(44,round(height*.09)))
-            image = self._text(pygame,'focus',countdown,countdown_size,(228,238,228),width//3)
+            countdown_size = max(42,min(88,round(height*.16)))
+            image = self._text(pygame,'focus',countdown,countdown_size,countdown_color,width//3)
             rect = image.get_rect(topright=(width-margin,margin))
             surface.blit(image,rect)
             self.last_rects['focus'] = rect
