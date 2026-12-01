@@ -209,6 +209,38 @@ class Follower:
             self.pulse_until = min(self.pulse_until, now)
             self.status = 'waiting for safety'
             return STOP
+        # Recheck safety on EVERY control tick, including during pulses and
+        # between camera frames. A new range sample must stop an old drive command.
+        current = self.pulse_motion if now < self.pulse_until else self.drive_motion if self.driving else STOP
+        blocked = ((front_edge and (current.left > 0 or current.right > 0)) or
+                   (back_edge and (current.left < 0 or current.right < 0)))
+        if blocked or (front_edge and back_edge):
+            self.driving = False
+            self.pulse_until = self.settle_until = now
+            self.queue.clear()
+            self.status = 'at edge'
+            return STOP
+        if current != STOP:
+            camera_ok = person.valid and 0 <= now - person.timestamp <= self.config.camera_timeout
+            range_ok = (reading.valid and reading.distance_m is not None and math.isfinite(reading.distance_m)
+                        and self.config.min_range_m <= reading.distance_m <= self.config.max_range_m
+                        and 0 <= now - reading.timestamp <= self.config.sensor_timeout)
+            if not camera_ok or not range_ok:
+                self.driving = False
+                self.pulse_until = self.settle_until = now
+                self.queue.clear()
+                self.status = 'waiting for safety'
+                return STOP
+            if current.left > 0 and current.right > 0 and reading.distance_m <= self.config.follow_target_m:
+                self.driving = False
+                self.pulse_until = self.settle_until = now
+                self.stay, self.stay_since = 'reached', now
+                self.status = 'reached you'
+                if self.mission == 'come':
+                    self._finish('reached', 'Here I am!')
+                else:
+                    self.events.append(('reached', 'Reached you.'))
+                return STOP
         if now < self.pulse_until:
             return self.pulse_motion
         if self.queue:

@@ -336,6 +336,8 @@ class NanoDetPerson:
         self.threshold = threshold
         self.phone_threshold = 0.55
         self.phones = []
+        self.people = []
+        self.phone_peak_score = 0.0
         self.mean = np.array([103.53, 116.28, 123.675], np.float32)
         self.std = np.array([57.375, 57.12, 58.395], np.float32)
         self.project = np.arange(self.REG_MAX + 1, dtype=np.float32)
@@ -355,10 +357,15 @@ class NanoDetPerson:
         self.net.setInput(cv2.dnn.blobFromImage((canvas - self.mean) / self.std))
         outs = self.net.forward(self.net.getUnconnectedOutLayersNames())
         found_by_class = {}
+        self.phone_peak_score = 0.0
         for class_id, threshold in ((0, self.threshold), (67, self.phone_threshold)):
             boxes, scores = [], []
             for stride, cls, reg, anchors in zip(self.STRIDES, outs[::2], outs[1::2], self.anchors):
                 confidence = cls.reshape(-1, cls.shape[-1])[:, class_id]
+                if class_id == 67:
+                    peak = float(confidence.max())
+                    if math.isfinite(peak):
+                        self.phone_peak_score = max(self.phone_peak_score, peak)
                 keep = confidence > threshold
                 if not keep.any():
                     continue
@@ -379,7 +386,19 @@ class NanoDetPerson:
                         found.append((int(x), int(y), int(x2-x), int(y2-y), float(scores[i])))
             found_by_class[class_id] = sorted(found, key=lambda b: b[2]*b[3], reverse=True)
         self.phones = found_by_class[67]
-        return found_by_class[0]
+        self.people = found_by_class[0]
+        return self.people
+
+    def detect_phone_region(self, frame, region):
+        """Inspect a closer crop; preserve full-frame person tracking coordinates."""
+        x1, y1, x2, y2 = region
+        original = self.people, self.phones, self.phone_peak_score
+        try:
+            self.detect(frame[y1:y2, x1:x2])
+            phones = [(x+x1, y+y1, w, h, score) for x, y, w, h, score in self.phones]
+            return phones, self.phone_peak_score
+        finally:
+            self.people, self.phones, self.phone_peak_score = original
 
 
 class PersonDetector:
@@ -391,6 +410,8 @@ class PersonDetector:
         self.cv2 = cv2
         cv2.setNumThreads(2)                    # leave cores free for motor PWM / sensor threads
         self.retry = True                       # contrast-boosted second pass (only while still)
+        self.phone_scan = False                 # closer phone pass: enabled by stationary focus checks
+        self.phone_zoomed = False
         self.yunet = None
         self.person = None
         self.phone_visible, self.phone_confidence = None, 0.0
@@ -451,10 +472,47 @@ class PersonDetector:
         l, a, b = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2LAB))
         return cv2.cvtColor(cv2.merge((self.clahe.apply(l), a, b)), cv2.COLOR_LAB2BGR)
 
+    def phone_diagnostics(self):
+        if self.person is None:
+            return {'available': False, 'message': 'Phone detection needs the person vision backend.'}
+        people, phones = self.person.people, self.person.phones
+        if not people:
+            message = 'No body detected; a face alone cannot associate a phone with you.'
+        elif len(people) > 1:
+            message = 'Multiple people detected; phone association is ambiguous.'
+        elif not phones:
+            message = 'The model has no phone boxes above the detection threshold.'
+        elif not self.phone_visible:
+            message = 'Phone detected outside the person area; it is not associated with you.'
+        else:
+            message = 'Phone detected near the person.'
+        return {'available': True, 'message': message, 'people': len(people), 'phones': len(phones),
+                'peak_score': self.person.phone_peak_score, 'threshold': self.person.phone_threshold,
+                'associated': self.phone_visible, 'closeup': getattr(self, 'phone_zoomed', False)}
+
+    def _scan_phone_closeup(self, frame, people):
+        """One extra inference on the person area, with the original score threshold."""
+        if not self.phone_scan or len(people) != 1 or self.phone_visible:
+            return
+        height, width = frame.shape[:2]
+        x, y, w, h = people[0][:4]
+        region = (max(0, int(x-.15*w)), max(0, int(y-.05*h)),
+                  min(width, int(x+1.15*w)), min(height, int(y+1.1*h)))
+        x1, y1, x2, y2 = region
+        # A nearly full-frame crop adds latency without giving the phone more pixels.
+        if x2 <= x1 or y2 <= y1 or max(x2-x1, y2-y1) >= .9*max(height, width):
+            return
+        phones, peak = self.person.detect_phone_region(frame, region)
+        self.phone_zoomed = True
+        self.person.phones = self.person.phones + phones
+        self.person.phone_peak_score = max(self.person.phone_peak_score, peak)
+        self.phone_visible, self.phone_confidence = self.associate_phone(people, self.person.phones)
+
     def detect(self, frame):
         """(x, y, w, h, kind) of the biggest person, kind in person/face/side/body; or None."""
         cv2 = self.cv2
         self.phone_visible, self.phone_confidence = None, 0.0
+        self.phone_zoomed = False
         if self.person is not None:
             face = None
             if self.yunet is not None:
@@ -469,6 +527,7 @@ class PersonDetector:
             self.face_seen = face is not None
             people = self.person.detect(frame)
             self.phone_visible, self.phone_confidence = self.associate_phone(people, self.person.phones)
+            self._scan_phone_closeup(frame, people)
             if people:
                 return (*people[0][:4], 'person')
             return face
@@ -537,7 +596,9 @@ class YuNetTracker:
         self.config = config
         self.lock = threading.Lock()
         self.latest = Person()
+        self.phone_debug = {'available': False, 'message': 'Waiting for the first camera frame.'}
         self.moving = False   # set by the controller: skip the slow contrast retry while driving
+        self.phone_scan = False
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name='vision', daemon=True)
 
@@ -550,6 +611,10 @@ class YuNetTracker:
 
     def preview(self):
         return None  # frames stay on the robot
+
+    def phone_diagnostics(self):
+        with self.lock:
+            return dict(self.phone_debug)
 
     def _run(self):
         while not self.stop_event.is_set():
@@ -565,6 +630,7 @@ class YuNetTracker:
                     if frame is None:
                         raise RuntimeError('Camera frame read failed')
                     detector.retry = not self.moving
+                    detector.phone_scan = self.phone_scan and not self.moving
                     raw = detector.detect(frame)
                     hit = tracker.update(raw)
                     width = frame.shape[1]
@@ -579,11 +645,13 @@ class YuNetTracker:
                         person = Person(False, 0.0, started, True, face)
                     with self.lock:
                         self.latest = person
+                        self.phone_debug = dict(detector.phone_diagnostics(), timestamp=started)
                     self.stop_event.wait(max(0, 1 / self.config.camera_hz - (time.monotonic() - started)))
             except Exception:
                 log.exception('Vision stopped; motion is inhibited until the camera recovers')
                 with self.lock:
                     self.latest = Person()
+                    self.phone_debug = {'available': False, 'message': 'Camera or detector unavailable; waiting to recover.'}
                 self.stop_event.wait(2)
             finally:
                 if camera is not None:

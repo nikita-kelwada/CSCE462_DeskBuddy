@@ -138,8 +138,9 @@ class Dashboard:
 
     def _checkpoint(self, now):
         c = self.app.companion
-        # A break still waiting for its tap is saved like the gap between rounds: full length, paused.
-        between_rounds = (c.state == State.CELEBRATION and c.celebrate_then_break) or c.break_pending
+        # A break with no countdown yet is recovered at full length, paused.
+        between_rounds = ((c.state == State.CELEBRATION and c.celebrate_then_break)
+                          or (c.break_pending and c.timer.deadline is None and c.timer.paused_remaining is None))
         if c.state in (State.FOCUS, State.BREAK) or between_rounds:
             # A completed focus is already recorded. Recover its upcoming break paused
             # rather than losing the series or recording the focus a second time.
@@ -285,6 +286,8 @@ class Dashboard:
             a = self.app
             now = time.monotonic()
             person, ranges = a.camera.snapshot(), a.ranges.snapshot()
+            break_waiting = (a.companion.break_pending and a.companion.timer.deadline is None
+                             and a.companion.timer.paused_remaining is None)
             tasks = [dict(zip(('id', 'title', 'project', 'done'), row))
                      for row in self.db.execute('SELECT id,title,project,done FROM tasks ORDER BY done,id DESC')]
             sessions = [dict(zip(('id', 'finished_at', 'seconds', 'task_title'), row))
@@ -306,9 +309,10 @@ class Dashboard:
                     'drive_epoch': self.drive_epoch,
                     'error': self.error, 'state': a.companion.state.value,
                     # a break waiting for its tap shows its full length (timer not running yet)
-                    'remaining': a.companion.break_length() if a.companion.break_pending else a.companion.timer.remaining(now),
-                    'timer_seconds': a.companion.break_length() if a.companion.break_pending else a.companion.timer.total_seconds,
+                    'remaining': a.companion.break_length() if break_waiting else a.companion.timer.remaining(now),
+                    'timer_seconds': a.companion.break_length() if break_waiting else a.companion.timer.total_seconds,
                     'break_pending': a.companion.break_pending,
+                    'break_running': a.companion.state == State.BREAK and (a.companion.timer.deadline is not None or a.companion.timer.paused_remaining is not None),
                     'paused': a.companion.timer.paused_remaining is not None,
                     'focus_seconds': a.config.focus_seconds, 'break_seconds': a.config.break_seconds,
                     'focus_repeats': a.config.focus_repeats, 'cycle': a.companion.cycle, 'cycles': a.companion.cycles,
@@ -333,6 +337,7 @@ class Dashboard:
                               'right': a.motors.output.right, 'distance': ranges.distance_m if isinstance(ranges.distance_m, (int, float)) and math.isfinite(ranges.distance_m) else None,
                               'range_valid': ranges.valid, 'person': person.detected,
                               'face_visible': person.face_visible,
+                              'phone_detection': a.camera.phone_diagnostics() if hasattr(a.camera, 'phone_diagnostics') else None,
                               'drive_limit': a.config.forward_speed,
                               'manual_active': now < a.manual_until,
                               'reverse_allowed': not a.hardware or a.config.rear_verified,
@@ -422,7 +427,8 @@ class Dashboard:
                     raise ValueError('Unknown phone coaching action.')
                 self.revoke_drive()
                 coach = a.phone_coach
-                coach.clear_evidence()
+                coach.reset_episode()
+                coach.ack_until = 0.0
                 coach.cancel_motion()        # any setting change parks a check-in move (revoke_drive no longer does)
                 if action == 'toggle':
                     coach.enabled = not coach.enabled

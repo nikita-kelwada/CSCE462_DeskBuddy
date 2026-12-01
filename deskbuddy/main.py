@@ -48,7 +48,7 @@ class Application:
         self.connect_info = None      # callable -> 'Phone: <address>  code <pairing code>' (web app sets it)
         self.hint_until = 0.0
         self.follow_blocked = False   # set after a search gives up; cleared when someone is seen
-        self.came_over = False        # the break 'come' mission reached the user: back away at next focus
+        self.came_over = False        # approach needs a return after acknowledgement or break expiry
         self.follower_seen_state = None
         self.follow_choice = None     # None = user never pressed the Follow button; else their choice
         # Phone check-in (focus): the phone coach decides WHEN; the follower does the moving.
@@ -87,7 +87,7 @@ class Application:
             self.audio = Audio(not mute and (not headless or sound_in_headless), volume=config.audio_volume,
                                backend=config.audio_backend, device=config.audio_device)
             # Brake the instant a cliff sensor fires, not at the next safety poll.
-            self.sensors.on_edge = self.safety.check
+            self.sensors.on_edge = self.safety.on_edge
             if hasattr(self.sensors, 'set_tap_mute'):
                 self.sensors.set_tap_mute(self._tap_muted)
         except BaseException:
@@ -210,21 +210,33 @@ class Application:
     def acknowledge(self, now):
         """Double tap / web button: stop the break reminder, or snooze focus check-ins."""
         if self.companion.acknowledge(now):
-            self.notify('focus', 'Break acknowledged: timer started. Enjoy your break!')
+            self._return_from_break(now)
+            self.notify('focus', 'Break acknowledged. Enjoy your break!')
             return True
         if self.companion.start_next_round(now):
             return True                      # the FOCUS transition notice says which round
         if self.companion.state == State.FOCUS:
+            self.phone_coach.acknowledge(now)
             if self.phone_checkin:
-                self.checkin_back_at = now          # acknowledged: back away from the user now
-            self.phone_coach.snooze_until = now + 300
-            self.phone_coach.cancel_motion()
-            self.phone_coach.clear_evidence()
+                self._return_from_checkin(now)
             self.attention.snooze_until = now + 300
-            self.facing.cancel('Check-ins snoozed')
-            self.notify('attention', 'Check-ins snoozed for five minutes.')
+            self.facing.cancel('Check-in acknowledged')
+            self.notify('attention', f'Check-in acknowledged; phone reminders quiet for {self.config.phone_ack_seconds:g} seconds.')
             return True
         return False
+
+    def _return_from_break(self, now):
+        """Cancel the approach and give the user space after a tap or break expiry."""
+        self.follower_seen_state = self.companion.state
+        approached = self.came_over or (self.follower.mission == 'come' and self.follower.approached)
+        if self.follower.mission in ('come', 'face', 'wiggle'):
+            self.follower.stop('Break acknowledged')
+            self.motors.stop(now)
+        self.phone_checkin, self.checkin_back_at = False, None
+        self.came_over = False
+        if self.follow and approached:
+            self.follower.start('retreat', now)
+            self.notify('robot', 'Backing away to give you space.')
 
     def current_hint(self, now):
         if self.connect_info is None or now >= self.hint_until:
@@ -242,9 +254,11 @@ class Application:
                 self.companion.react('notice', now, 1)
                 self.notify('reaction', f'{count} taps: showing phone connection info.')
                 continue
+            if count <= 3 and self.companion.alert_active(now) and not self.companion.focus_pending:
+                self.acknowledge(now)
+                continue
             if self.companion.state == State.FOCUS and self.phone_checkin and count <= 3:
-                self.checkin_back_at = now                  # 'locking in': back away right away
-                self.notify('robot', 'Got it, locking in. Backing away.')
+                self.acknowledge(now)
                 continue
             if self.companion.state == State.FOCUS and count == 2:
                 self.acknowledge(now)
@@ -308,6 +322,8 @@ class Application:
     def _phone_checkin_moves(self, phone_motion, now):
         """Run the phone coach's moves with the follower's tuned turns/approach (the coach's own
         0.3-power moves only hummed on this robot's motors)."""
+        if (self.phone_checkin and self.checkin_kind == 'phone' and self.phone_coach.return_requested):
+            self._return_from_checkin(now)
         if self.phone_checkin and (self.motors.front_edge or self.companion.state != State.FOCUS
                                    or (self.checkin_kind == 'phone' and not self.phone_coach.active(now))):
             if self.follower.mission == 'come':
@@ -323,7 +339,10 @@ class Application:
             self.start_checkin('phone', now)
         elif phone_motion.left * phone_motion.right < 0:              # coach: keep the user in view
             self.phone_coach.turn_until = 0.0
-            if not self.follower.active:
+            if now < self.phone_coach.approach_until:
+                self.phone_coach.approach_until = 0.0
+                self.start_checkin('phone', now)
+            elif not self.follower.active:
                 self.follower.start('face', now)
         if self.phone_checkin and self.follower.mission is None and self.checkin_back_at is None:
             # check-in move finished: if it drove toward the user, back away after a short stay
@@ -331,14 +350,23 @@ class Application:
                 self.checkin_back_at = now + self.CHECKIN_STAY
             else:
                 self.phone_checkin = False
-        if self.checkin_back_at is not None and now >= self.checkin_back_at and not self.follower.active:
+        if self.checkin_back_at is not None and now >= self.checkin_back_at:
+            self._return_from_checkin(now)
+
+    def _return_from_checkin(self, now):
+        approached = self.came_over or (self.follower.mission == 'come' and self.follower.approached)
+        if self.follower.mission in ('come', 'face'):
+            self.follower.stop('Check-in finished')
+            self.motors.stop(now)
+        self.phone_coach.cancel_motion()
+        self.phone_checkin, self.checkin_back_at, self.came_over = False, None, False
+        if approached and not self.motors.front_edge and not self.motors.inhibited:
             self.follower.start('retreat', now)
-            self.phone_checkin, self.checkin_back_at, self.came_over = False, None, False
 
     def _update_follower_mission(self, before, now, person_seen):
         """Follow = the study-session helper (only while Follow is on):
           break starts       -> come over to the user (they tap to acknowledge the break)
-          next focus starts  -> back away to retreat_distance_m, if it came over (out of their space)
+          tap or break ends  -> back away to retreat_distance_m, if it came over (out of their space)
           focus              -> otherwise parked, never moving
           celebration        -> a little wiggle
         Outside study sessions it does not drive after the user; Auto facing (optional) only turns."""
@@ -346,6 +374,10 @@ class Application:
         # Compare with the state THIS logic saw last tick, not the state at the start of the tick:
         # taps (next focus round), website buttons and keys change state before the tick runs.
         before, self.follower_seen_state = self.follower_seen_state, state
+        if state != before and state == State.BREAK:
+            # A focus check-in must not cancel the new break approach later this tick.
+            self.phone_checkin, self.checkin_back_at = False, None
+            self.phone_coach.cancel_motion()
         if (state != before and state == State.FOCUS and before != State.BREAK and not self.follow
                 and self.follow_choice is not False):
             # Follow is ON by default from the first focus session on, through every later session.
@@ -355,7 +387,7 @@ class Application:
             self.notify('robot', 'Follow person is on for this study session (turn it off anytime).')
         if person_seen:
             self.follow_blocked = False
-        if self.follower.mission == 'face' and state != State.SLEEPING:
+        if self.follower.mission == 'face' and state != State.SLEEPING and state == before:
             return                                         # Face person / auto facing: let it finish
         if (self.phone_checkin or self.follower.mission == 'retreat') and state == State.FOCUS:
             return                                         # phone check-in / backing away during focus
@@ -366,9 +398,10 @@ class Application:
                 self.came_over = False
             return
         if state != before:
-            if state == State.FOCUS and self.came_over:
-                self.came_over = False
-                self.follower.start('retreat', now)    # give the user their space back
+            if before == State.BREAK and (self.came_over or self.follower.mission == 'come'):
+                self._return_from_break(now)
+            elif state == State.FOCUS and self.came_over:
+                self._return_from_break(now)
             elif state == State.BREAK:
                 self.follower.start('come', now)       # come over and remind them to take a break
             elif state == State.CELEBRATION and self.config.celebrate_wiggle:
@@ -509,6 +542,9 @@ class Application:
             self.last_moving = now
         if hasattr(self.camera, 'moving'):
             self.camera.moving = self.motors.output != STOP
+        if hasattr(self.camera, 'phone_scan'):
+            self.camera.phone_scan = (self.phone_coach.active(now) and not self.motors.inhibited
+                                      and now-self.last_moving >= self.phone_coach.SETTLE_SECONDS)
         for sound in self.companion.drain_sounds():
             self.audio.play(sound)
         if self.display and render_display:

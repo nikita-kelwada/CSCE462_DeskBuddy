@@ -110,6 +110,8 @@ class Companion:
                 # (the tap sensor is muted while a sound plays, so a 1.5 s cue drowned out taps).
                 self.break_pending = True
                 self.next_alert = now + self.BREAK_CUE_FAST
+                if self.config.auto_advance_breaks:
+                    self.timer.start(self.break_length(), now)
             else:
                 self.timer.start(self.break_length(), now)   # break started by the user directly
         elif state == State.IDLE and previous == State.BREAK:
@@ -144,7 +146,8 @@ class Companion:
         if not self.alert_active(now):
             return False
         self.break_pending = False
-        self.timer.start(self.break_length(), now)
+        if self.timer.deadline is None and self.timer.paused_remaining is None:
+            self.timer.start(self.break_length(), now)
         self.react('happy', now)
         self.sounds.append('tap')
         return True
@@ -234,6 +237,10 @@ class Companion:
             if not self.focus_pending:
                 self._reward_event("break_complete")
             if 0 < self.cycle < self.cycles:
+                if self.config.auto_advance_breaks:
+                    self.focus_pending = True
+                    self.start_next_round(now)
+                    return
                 if not self.focus_pending:            # next round waits for a tap
                     self.focus_pending = True
                     self.alert_until = 0.0

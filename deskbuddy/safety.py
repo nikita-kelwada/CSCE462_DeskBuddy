@@ -1,4 +1,4 @@
-"""Fail-closed safety monitor. Any trip requires a deliberate reset after settling."""
+"""Fail-closed safety monitor with immediate cliff interlocks and latched cliff faults."""
 import logging
 import math
 import threading
@@ -12,13 +12,14 @@ class SafetyMonitor:
         self.motors, self.source, self.ranges = motors, source, ranges
         self.camera, self.config = camera, config
         self.lock = threading.RLock()
+        self.edge_lock = threading.Lock()
         self.reason = 'Startup: inspect surface and reset'
         self.healthy_since = None
         self.last_check = None
         self.previous_edges = None
         self.previous_ir = None
         self.front_edge = self.back_edge = False
-        # latched faults (operator stop, controller crash) always need an explicit reset;
+        # Latched faults (cliff fault, operator stop, controller crash) need an explicit reset;
         # with config.auto_rearm every other fault clears itself once readings are healthy.
         self.latched = False
         self.stop_event = threading.Event()
@@ -38,33 +39,53 @@ class SafetyMonitor:
         back = any(v for k, v in edges.items() if not k.startswith('front'))
         return front, back
 
+    def _check_edges(self):
+        # GPIO callbacks must brake without waiting for camera/range locks.
+        with self.edge_lock:
+            edges = self.source.read_cliffs()
+            valid = bool(edges) and (not self.config.cliff_pins or set(edges) == set(self.config.cliff_pins))
+            valid = valid and all(type(v) is bool for v in edges.values())
+            front, back = self._edges(edges) if valid else (True, True)
+            self.front_edge, self.back_edge = front, back
+            if self.config.cliff_mode == 'directional':
+                self.motors.set_edges(front, back)
+            if not valid:
+                fault = 'Cliff sensor invalid'
+            elif front and back and self.config.cliff_mode == 'directional':
+                fault = 'Edges front and back: robot lifted? Put it back on the desk'
+            elif self.config.cliff_mode != 'directional' and any(edges.values()):
+                fault = 'Desk edge detected; reposition manually'
+            else:
+                fault = None
+            if fault:
+                self.motors.emergency_stop()
+            self.previous_edges = edges.copy()
+            return fault
+
+    def on_edge(self):
+        try:
+            fault = self._check_edges()
+        except Exception:
+            self.motors.emergency_stop()
+            log.exception('Cliff callback failed')
+            fault = 'Cliff sensor exception'
+        if fault:
+            self.trip(fault, latch=True)
+
     def check(self, now=None):
         with self.lock:
             try:
-                edges = self.source.read_cliffs()
+                edge_fault = self._check_edges()
+                if edge_fault:
+                    self.trip(edge_fault, latch=True)
+                    return False
                 obstacles = self.source.read_ir()
                 self.previous_ir = obstacles.copy()
-                if edges != self.previous_edges:
-                    log.debug('Cliffs: %s', edges)
-                    self.previous_edges = edges.copy()
                 reading = self.ranges.snapshot()
                 person = self.camera.snapshot()
                 if now is None:
                     now = time.monotonic()
-                directional = self.config.cliff_mode == 'directional'
-                valid_edges = not (not edges or (self.config.cliff_pins and set(edges) != set(self.config.cliff_pins))
-                                   or any(type(value) is not bool for value in edges.values()))
-                if directional:
-                    front, back = self._edges(edges) if valid_edges else (True, True)
-                    self.front_edge, self.back_edge = front, back
-                    self.motors.set_edges(front, back)
-                if not valid_edges:
-                    fault = 'Cliff sensor invalid'
-                elif directional and self.front_edge and self.back_edge:
-                    fault = 'Edges front and back: robot lifted? Put it back on the desk'
-                elif not directional and any(edges.values()):
-                    fault = 'Desk edge detected; reposition manually'
-                elif (set(obstacles) != set(self.config.ir_pins) and bool(self.config.ir_pins)
+                if (set(obstacles) != set(self.config.ir_pins) and bool(self.config.ir_pins)
                       or any(type(value) is not bool for value in obstacles.values())):
                     fault = 'IR obstacle sensor invalid'
                 elif any(obstacles.values()):

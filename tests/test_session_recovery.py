@@ -8,6 +8,29 @@ from deskbuddy.web_app import Dashboard
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_automatic_break_snapshot_and_recovery_preserve_elapsed_time(self):
+        from deskbuddy.behaviors import State
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'automatic-break.sqlite3'
+            first = Dashboard(Config(auto_advance_breaks=True, focus_seconds=30, break_seconds=5), path)
+            try:
+                pet = first.app.companion
+                pet._break_after_focus = True
+                pet.transition(State.BREAK, time.monotonic() - 2)
+                state = first.snapshot()
+                self.assertTrue(state['break_pending'])
+                self.assertTrue(state['break_running'])
+                self.assertAlmostEqual(state['remaining'], 3, delta=.2)
+            finally:
+                first.close()
+            second = Dashboard(Config(auto_advance_breaks=True), path)
+            try:
+                state = second.snapshot()
+                self.assertTrue(state['paused'])
+                self.assertAlmostEqual(state['remaining'], 3, delta=.2)
+            finally:
+                second.close()
+
     def test_repeated_plan_recovers_round_and_frozen_lengths(self):
         from deskbuddy.behaviors import State
         with tempfile.TemporaryDirectory() as temp:

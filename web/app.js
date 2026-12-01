@@ -37,7 +37,7 @@ function accept(next){
   state=next;receivedAt=performance.now();connectionStatus(!next.error,next.error?'Controller stopped':'Connected');
   const hardware=next.mode==='hardware',liveCamera=next.camera_mode==='live',r=next.robot;
   $('ack-button').hidden=!next.alert&&!next.focus_pending;
-  const ackLabel=next.focus_pending?`Start focus round ${next.cycle+1}`:'Start break';
+  const ackLabel=next.focus_pending?`Start focus round ${next.cycle+1}`:next.break_running?'Acknowledge break':'Start break';
   if($('ack-button').textContent!==ackLabel)$('ack-button').textContent=ackLabel;
   $('mode-tag').textContent=hardware?'HARDWARE':'SIMULATION';$('robot-mode').textContent=hardware?'HARDWARE':'SIMULATION';
   $('mode').textContent=hardware?'Raspberry Pi hardware':liveCamera?'Live detection · simulated wheels':'Simulation';
@@ -82,7 +82,15 @@ function accept(next){
   const phone=next.phone_coach;
   $('phone-status').textContent=phone.status.replaceAll('_',' ').toUpperCase();
   $('phone-message').textContent=phone.message;
-  $('phone-observed').textContent=`${Math.floor(phone.observed_seconds)}s / ${phone.grace_seconds}s`;
+  if(phone.response_seconds>0)$('phone-message').textContent+=` Response time: ${Math.ceil(phone.response_seconds)}s.`;
+  else if(phone.quiet_seconds>0)$('phone-message').textContent+=` Reminders quiet for ${Math.ceil(phone.quiet_seconds)}s; detection stays active.`;
+  else if(phone.followup_remaining>0)$('phone-message').textContent+=` Follow-up in ${Math.ceil(phone.followup_remaining)}s if detection continues.`;
+  if(liveCamera&&r.phone_detection){
+    const detection=r.phone_detection;
+    const scores=detection.available?` People: ${detection.people}; phones: ${detection.phones}; best phone score: ${Math.round(detection.peak_score*100)}% (threshold ${Math.round(detection.threshold*100)}%).${detection.closeup?' Close-up scan used.':''}`:'';
+    $('phone-message').textContent+=` ${detection.message}${scores}`;
+  }
+  $('phone-observed').textContent=`${Math.floor(Math.min(phone.observed_seconds,phone.grace_seconds))}s / ${phone.grace_seconds}s`;
   $('phone-nudges').textContent=phone.nudges;$('phone-motion').textContent=phone.motion;
   $('phone-toggle').textContent=phone.enabled?'Disable phone reminders':'Enable phone reminders';
   $('phone-toggle').setAttribute('aria-pressed',String(phone.enabled));
@@ -205,14 +213,14 @@ function updateTimer(){
   const timing=['focus','break'].includes(state.state),celebrating=state.state==='celebration'&&state.cycle>0;
   const active=timing||celebrating,mode=timing?state.state:selectedMode;
   const total=timing?state.timer_seconds:mode==='focus'?state.focus_seconds:state.break_seconds;
-  const waiting=state.break_pending||state.focus_pending;   // waiting for the user's tap: clock stands still
+  const waiting=(state.break_pending&&!state.break_running)||state.focus_pending;
   const remaining=celebrating?0:timing?state.remaining-(state.paused||waiting?0:(performance.now()-receivedAt)/1000):total;
   $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${timing&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
   $('timer-state').textContent=celebrating?'CELEBRATING':state.paused?'PAUSED':timing?mode.toUpperCase():'READY';
-  $('timer-caption').textContent=state.break_pending?'Focus done! Tap the robot (or press Start break) to start your break.':state.focus_pending?`Break over. Tap the robot (or press Start focus round ${state.cycle+1}) to lock back in.`:celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
+  $('timer-caption').textContent=state.break_pending?(state.break_running?'Break is counting down. Double tap to acknowledge it and send the robot back.':'Focus done! Tap the robot (or press Start break) to start your break.'):state.focus_pending?`Break over. Tap the robot (or press Start focus round ${state.cycle+1}) to lock back in.`:celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
     :`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}`;
   const button=$('timer-main'),icon=element('span','',`pixel-icon ${timing&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
-  const label=celebrating?'Celebrating…':state.break_pending?'Start break':state.focus_pending?`Start round ${state.cycle+1}`
+  const label=celebrating?'Celebrating…':state.break_pending?(state.break_running?'Acknowledge break':'Start break'):state.focus_pending?`Start round ${state.cycle+1}`
     :timing?state.paused?'Resume':'Pause':mode==='focus'?'Start focus':'Start break';
   button.disabled=celebrating;
   if(button.dataset.label!==label){button.replaceChildren(icon,document.createTextNode(label));button.dataset.label=label;}

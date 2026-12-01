@@ -57,6 +57,7 @@
   "rotate_180": false,
 
   "follow_enabled": false,
+  "auto_advance_breaks": true,
   "follow_target_m": 0.20,
   "face_close_frac": 0.55,
   "autonomy_enabled": true,

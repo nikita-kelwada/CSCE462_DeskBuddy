@@ -153,6 +153,37 @@ class SafetyTests(unittest.TestCase):
         self.assertTrue(self.safety.reset(10.34))
         self.assertFalse(self.motor.inhibited)
 
+    def test_gpio_callback_brakes_without_camera_or_range_access(self):
+        self.arm()
+        self.source.set(edge=True)
+        with patch.object(self.ranges, 'snapshot', side_effect=AssertionError('range lock')), \
+                patch.object(self.camera, 'snapshot', side_effect=AssertionError('camera lock')):
+            self.safety.on_edge()
+        self.assertEqual(self.driver.output, STOP)
+        self.assertTrue(self.safety.latched)
+
+    def test_poll_brakes_before_accessing_other_sensors(self):
+        self.arm()
+        self.source.set(edge=True)
+        with patch.object(self.source, 'read_ir', side_effect=AssertionError('slow IR')):
+            self.assertFalse(self.safety.check(10.21))
+        self.assertEqual(self.driver.output, STOP)
+        self.assertIn('Desk edge', self.safety.reason)
+
+    def test_cliff_fault_does_not_auto_rearm_when_signal_clears(self):
+        self.c.auto_rearm = True
+        self.arm()
+        self.source.set(edge=True)
+        self.safety.on_edge()
+        self.source.set(edge=False)
+        self.safety.last_check = None
+        self.safety.check(10.21)
+        self.ranges.value = SensorReading(.9, 11, True)
+        self.camera.value = Person(True, 0, 11, True)
+        self.safety.last_check = None
+        self.safety.check(11)
+        self.assertTrue(self.motor.inhibited)
+
     def test_invalid_cliff_range_camera(self):
         for kind in ('cliff', 'range', 'camera'):
             with self.subTest(kind=kind):

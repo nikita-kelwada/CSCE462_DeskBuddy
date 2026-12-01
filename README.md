@@ -71,7 +71,7 @@ Face visibility is a presence cue, not a measurement of concentration or identit
 
 Optional **Phone-use reminders** run during unpaused focus with the current Pi
 `person` vision backend. Sustained phone detections near one visible person trigger
-a meow; the check-in approach is separately optional. Both default off. When approach
+a hiss; the check-in approach is separately optional. Both default off. When approach
 is on, the robot drives over using the follow approach, then backs away (see
 [Robot movement](#robot-movement)). See [phone coach behavior and validation](docs/PHONE_COACH.md)
 before demonstrating this prototype; object confusion and physical stopping distance
@@ -80,19 +80,18 @@ need real testing.
 ## Study sessions
 
 ```
-Start focus ─► focus timer ─► celebration ─► break WAITS ─(tap)─► break timer
-                                                                       │
-      ┌──────────────── more rounds left ◄─────────────────────────────┘
-      ▼                                                        last round
- next round WAITS ─(tap)─► focus timer ─► …           ─► final celebration ─► idle
+Start focus → focus timer → celebration → break countdown
+                                           │
+                     more rounds left → next focus timer
+                     last round → finish the study plan
 ```
 
-- When focus ends, the cat celebrates and the break **waits** (the clock stands still)
-  with a "break time" cue every 3 s, then every 10 s. **Tap the robot (1–3 taps)** or
-  press **Start break** to start it. A break started directly from the Break tab starts at once.
-- With more than one cycle, the next focus round also **waits for a tap** (or
-  **Start round N**), with a "time to focus" cue every 10 s, so the user decides when to
-  lock back in. After the last break of a repeated plan the cat celebrates once more.
+- The robot profile enables `auto_advance_breaks`: the break counts down immediately after
+  celebration. Double tap (1–3 taps are accepted) or press **Acknowledge break** to silence
+  the reminder and send the robot back. Acknowledgement does not restart the countdown.
+- If no tap arrives, break expiry sends the robot back and starts the next planned focus round.
+  After the last break of a repeated plan the cat celebrates once more.
+- Configurations with `auto_advance_breaks: false` retain tap-to-start breaks and next rounds.
 - One focus + break (a single cycle) ends idle.
 - Taps outside these moments: 1 = happy, 2 = excited, 3 = purr, 4+ = show the phone
   address and pairing code. A tap also wakes the sleeping cat.
@@ -106,9 +105,8 @@ Everything goes through the motor safety controller (directional cliff interlock
 
 | Move | When | What it does |
 |---|---|---|
-| **Follow** | On from the first focus session, through later sessions, until the user presses **Follow person**; only that button changes it | Break starts: drives to the user. Next round starts (tap): backs away to ~0.75 m (stops early at a rear edge, max 4 s). Parked during focus. No following outside study sessions |
-| **Phone check-in** | Focus, phone reminders + approach enabled, sustained phone detection | Drives over (follow approach), plays the reminder, stays 8 s, then backs away. A tap ("locking in") or acknowledging backs it away now; a desk edge just stops it |
-| **Keep in view** | Phone reminders on, user off-centre during focus | Turn-in-place toward the user (the follow face turn) |
+| **Follow** | On from the first focus session, through later sessions, until the user presses **Follow person**; only that button changes it | Break starts: drives to the user. Break acknowledged or over: backs away to ~0.75 m (stops early at a rear edge, max 4 s). Parked during focus. No following outside study sessions |
+| **Phone check-in** | Focus, phone reminders enabled | First hiss after 8 s stays parked. Follow-up 15 s later may approach if enabled, stays 8 s, then backs away. Double tap or 5 s of clear no-phone frames returns it immediately. Detection continues through 60 s of quiet after the follow-up; a new episode bypasses that quiet period. At most one approach per episode; a desk edge stops it |
 | **Face person** | Website button (no cooldown); Automatic facing (if enabled) on arrival and break start while Follow is off, and at attention check-ins | Turns in place until the user is centred; gives up after 8 s. Never drives |
 | **Celebration wiggle** | Focus complete, Follow on | A few short turns in place |
 
@@ -141,7 +139,38 @@ detection with the robot's real detector (stop the app first):
 python3 scripts/camera_check.py       # 6 frames as-is and rotated; saves /tmp/camera_check.jpg
 ```
 
+For a phone that is not being recognized, the live Phone-use reminders panel reports raw
+person/phone box counts, the highest phone score, and whether phone association failed.
+To inspect the actual camera image, stop the controller first and run:
+
+```sh
+python3 scripts/check_phone_detection.py
+```
+
+This initializes no motors, prints raw detection results, and saves the highest-scoring frame
+with body and phone boxes to `/tmp/phone_detection_check.jpg`. An already oriented image can
+also be checked with `--image /path/to/frame.jpg`. A phone box without a body box is reported
+separately from the model finding no phone; it cannot yet be associated with the user.
+
+Stationary focus checks use one extra close-up inference around a single person's body if the
+full-frame pass has not found an associated phone. The crop gives smaller phones more pixels
+at the same model input size and uses the existing score threshold. It preserves the full-frame
+person target and is skipped while moving, when people are ambiguous, and when the crop would
+be nearly full frame. This adds inference time; it does not establish improved accuracy across
+phone angles or cases. Compare the same image locally with and without the extra pass:
+
+```sh
+python3 scripts/check_phone_detection.py --image photo.jpg --baseline --output /tmp/phone-baseline.jpg
+python3 scripts/check_phone_detection.py --image photo.jpg --output /tmp/phone-closeup.jpg
+```
+
 ## Logs and tuning
+
+Cliff GPIO callbacks apply the motor interlock before accessing camera or range data.
+The follower also checks active movement against cliff and range readings on every control tick,
+including between camera frames and during timed turns. In directional mode, a single edge
+still permits movement away from it; invalid cliff readings or edges at both ends require
+a manual safety reset after the sensors are healthy, even with `auto_rearm` enabled.
 
 On the robot (`--hardware`), two logs are written to `data/` for tuning:
 

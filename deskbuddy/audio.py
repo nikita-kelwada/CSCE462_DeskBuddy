@@ -13,11 +13,11 @@ import threading
 log = logging.getLogger(__name__)
 
 # companion event -> cat sound
-CAT_SOUNDS = {'phone_reminder': 'meow', 'greeting': 'trill', 'notification': 'meow_ask', 'celebration': 'meow', 'tap': 'trill',
+CAT_SOUNDS = {'phone_reminder': 'hiss', 'greeting': 'trill', 'notification': 'meow_ask', 'celebration': 'meow', 'tap': 'trill',
               'break_alert': 'mew', 'break_over': 'meow', 'purr': 'purr', 'excited': 'meow',
               'surprised': 'meow_ask', 'found': 'trill', 'reached': 'mew', 'edge': 'hiss', 'error': 'error',
               'focus_ready': 'meow_ask'}
-TONES = {'phone_reminder': (880, 660, 880), 'greeting': (523, 659), 'notification': (880, 660, 880), 'celebration': (523, 659, 784, 1047),
+TONES = {'phone_reminder': (), 'greeting': (523, 659), 'notification': (880, 660, 880), 'celebration': (523, 659, 784, 1047),
          'tap': (740,), 'break_alert': (988, 784), 'break_over': (659, 523), 'purr': (196, 220, 196),
          'excited': (784, 988, 1175), 'surprised': (440, 880), 'found': (587, 880), 'reached': (880, 1175),
          'edge': (330, 247), 'error': (400, 300), 'focus_ready': (523, 659, 880)}
@@ -52,11 +52,16 @@ class Audio:
             pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
             self.pygame = pygame
             for name, notes in TONES.items():
-                path = ASSETS / f'{name}.wav'
+                path = ASSETS / 'cat_sounds' / 'hiss.wav' if name == 'phone_reminder' else ASSETS / f'{name}.wav'
                 if path.exists():
                     self.sounds[name] = pygame.mixer.Sound(str(path))
                     continue
                 pcm = array('h')
+                if name == 'phone_reminder':
+                    from .cat_sounds import SOUNDS
+                    pcm.extend(int(5000 * sample) for sample in SOUNDS['hiss']())
+                    self.sounds[name] = pygame.mixer.Sound(buffer=pcm.tobytes())
+                    continue
                 count = int(22050 * 0.09)
                 for frequency in notes:
                     for i in range(count):

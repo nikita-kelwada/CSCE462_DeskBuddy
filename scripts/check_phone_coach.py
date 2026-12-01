@@ -32,6 +32,7 @@ def main():
     if config.vision_backend != 'person':
         parser.error('Phone detection requires vision_backend="person"')
     detector = PersonDetector(config)
+    detector.phone_scan = True
     coach = PhoneCoach(config)
     coach.enabled = True
     camera = None
@@ -64,7 +65,7 @@ def main():
                 cv2.putText(frame, f'phone {score:.2f}', (x,max(15,y)), cv2.FONT_HERSHEY_SIMPLEX,.45,(0,160,255),1)
             label = f'{coach.status}: phone={person.phone_visible} score={person.phone_confidence:.2f}'
             cv2.putText(frame,label,(8,20),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1)
-            print(f'{label} frames={coach.frames} check-ins={coach.nudges}' + (' WOULD MEOW' if reminder else ''), flush=True)
+            print(f'{label} phase={coach.phase} frames={coach.frames} reminders={coach.nudges}' + (' WOULD HISS' if reminder else ''), flush=True)
             if args.window:
                 cv2.imshow('Deskbuddy phone detector (no motors)',frame)
                 if cv2.waitKey(1)&0xff == ord('q'):

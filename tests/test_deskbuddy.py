@@ -180,6 +180,36 @@ def reading(d, t=0.0):
     return SensorReading(d, t, True)
 
 
+class AutomaticBreakTests(unittest.TestCase):
+    def make_break(self):
+        pet = Companion(Config(auto_advance_breaks=True, focus_seconds=10, break_seconds=5,
+                               celebration_seconds=1, focus_repeats=2), 0)
+        pet.interact('focus', 0)
+        pet.update(True, 10)
+        pet.update(True, 11)
+        return pet
+
+    def test_no_tap_still_counts_down_and_resumes_next_focus(self):
+        pet = self.make_break()
+        self.assertTrue(pet.break_pending)
+        self.assertEqual(pet.timer.deadline, 16)
+        pet.update(True, 16)
+        self.assertEqual((pet.state, pet.cycle), (State.FOCUS, 2))
+        self.assertEqual(pet.timer.deadline, 26)
+
+    def test_acknowledgement_does_not_restart_running_or_paused_break(self):
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                pet = self.make_break()
+                if paused:
+                    pet.timer.pause(12)
+                remaining = pet.timer.remaining(13)
+                self.assertTrue(pet.acknowledge(13))
+                self.assertFalse(pet.break_pending)
+                self.assertEqual(pet.timer.remaining(13), remaining)
+                self.assertEqual(pet.timer.paused_remaining is not None, paused)
+
+
 class FollowerTests(unittest.TestCase):
     def setUp(self):
         self.c = Config(follow_target_m=0.25, search_timeout=5)
@@ -363,7 +393,8 @@ class FollowerTests(unittest.TestCase):
     def test_front_edge_backs_off_then_only_faces(self):
         self.f.start('follow', 0)
         self.f.update(person(0, .1), reading(1.0, .1), .1)
-        back = self.f.update(person(0, .2), reading(1.0, .2), .2, front_edge=True)
+        self.assertEqual(self.f.update(person(0, .2), reading(1.0, .2), .2, front_edge=True), STOP)
+        back = self.f.update(person(0, .21), reading(1.0, .21), .21, front_edge=True)
         self.assertTrue(back.left < 0 and back.right < 0)
         self.assertEqual(self.f.stay, 'edge')
         t = 2.0   # after the back-off and settle
@@ -371,6 +402,37 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(m, STOP)                         # centred: stays, does not drive again
         m = self.f.update(person(0.8, t + .1), reading(1.0, t + .1), t + .1)
         self.assertEqual(m.left, -m.right)                # off to the side: turn to face only
+
+    def test_new_range_stops_drive_without_a_new_camera_frame(self):
+        self.f.start('come', 0)
+        seen = person(0, .1)
+        self.assertNotEqual(self.f.update(seen, reading(.9, .1), .1), STOP)
+        self.assertEqual(self.f.update(seen, reading(.2, .12), .12), STOP)
+        self.assertFalse(self.f.active)
+
+    def test_edge_cancels_turn_and_reverse_pulses(self):
+        self.f.start('follow', 0)
+        self.assertNotEqual(self.f.update(person(.8, .1), reading(1, .1), .1), STOP)
+        self.assertEqual(self.f.update(person(.8, .11), reading(1, .11), .11, front_edge=True), STOP)
+        reverse = self.f.update(person(0, .12), reading(1, .12), .12, front_edge=True)
+        self.assertLess(reverse.left, 0)
+        self.assertEqual(self.f.update(person(0, .13), reading(1, .13), .13, back_edge=True), STOP)
+
+    def test_new_distance_stops_blind_forward_pulse(self):
+        self.f.start('come', 0)
+        unseen = person(t=.1, detected=False)
+        self.assertNotEqual(self.f.update(unseen, reading(.8, .1), .1), STOP)
+        self.assertEqual(self.f.update(unseen, reading(.2, .11), .11), STOP)
+
+    def test_sensor_fault_interrupts_pulse(self):
+        for bad_camera in (False, True):
+            with self.subTest(camera=bad_camera):
+                f = Follower(self.c)
+                f.start('follow', 0)
+                f.update(person(.8, .1), reading(1, .1), .1)
+                camera = Person(valid=False) if bad_camera else person(.8, .11)
+                sonar = reading(1, .11) if bad_camera else SensorReading(valid=False)
+                self.assertEqual(f.update(camera, sonar, .11), STOP)
 
     def test_wiggle_and_turn_invert(self):
         self.f.start('wiggle', 0)
@@ -420,6 +482,19 @@ class DirectionalCliffTests(unittest.TestCase):
         self.assertTrue(motors.inhibited)
         time.sleep(.02)
         self.assertTrue(safety.reset())
+
+    def test_directional_gpio_callback_brakes_without_other_sensor_reads(self):
+        c, motors, sensors, safety = self.make()
+        motors.arm(time.monotonic() - .1)
+        motors.command(Motion(.5, .5), time.monotonic())
+        self.assertGreater(motors.output.left, 0)
+        sensors.edges['front_left'] = True
+        with patch.object(safety.camera, 'snapshot', side_effect=AssertionError('camera lock')), \
+                patch.object(safety.ranges, 'snapshot', side_effect=AssertionError('range lock')):
+            safety.on_edge()
+        self.assertEqual(motors.output, STOP)
+        self.assertTrue(motors.front_edge)
+        self.assertFalse(motors.inhibited)  # directional escape remains available
 
 
 class ApplicationTests(unittest.TestCase):
@@ -652,6 +727,39 @@ class ApplicationTests(unittest.TestCase):
         self.tick_for(.03)
         self.assertEqual(started, ['retreat'])                       # backs away (may finish at once: 0.9 m)
 
+    def test_double_tap_interrupts_an_ongoing_phone_approach_immediately(self):
+        a = self._focus_ready()
+        a.phone_coach.enabled = a.phone_coach.focusing = True
+        now = time.monotonic()
+        a.start_checkin('phone', now)
+        a.follower.approached = True
+        a.handle_taps([2], now)
+        self.assertEqual(a.motors.output, STOP)
+        self.assertEqual(a.follower.mission, 'retreat')
+        self.assertFalse(a.phone_checkin)
+        self.assertEqual(a.phone_coach.ack_until, now+20)
+        self.assertEqual(a.phone_coach.snooze_until, 0)
+
+    def test_phone_clear_event_returns_without_waiting_for_approach_to_finish(self):
+        a = self._focus_ready()
+        a.phone_coach.enabled = a.phone_coach.focusing = True
+        now = time.monotonic()
+        a.start_checkin('phone', now)
+        a.follower.approached = True
+        a.phone_coach.return_requested = True
+        a._phone_checkin_moves(STOP, now)
+        self.assertEqual(a.follower.mission, 'retreat')
+        self.assertFalse(a.phone_checkin)
+
+    def test_off_center_followup_starts_a_full_approach_not_just_a_face_turn(self):
+        a = self._focus_ready()
+        a.phone_coach.enabled = a.phone_coach.focusing = a.phone_coach.allow_approach = True
+        now = time.monotonic()
+        a.phone_coach.approach_until = now+2
+        a._phone_checkin_moves(Motion(.3,-.3), now)
+        self.assertEqual(a.follower.mission, 'come')
+        self.assertTrue(a.phone_checkin)
+
     def test_desk_edge_stops_a_check_in_without_backing_up(self):
         a = self._focus_ready()
         a.phone_coach.enabled = a.phone_coach.focusing = True
@@ -683,6 +791,69 @@ class ApplicationTests(unittest.TestCase):
         self.tick_for(.4)
         self.assertEqual(a.companion.state, State.BREAK)
         self.assertIn(a.follower.mission, ('come', None))
+
+    def test_break_approach_preempts_face_turn(self):
+        a = self.app
+        a.follow = True
+        a.companion.transition(State.CELEBRATION, time.monotonic())
+        a.follower_seen_state = State.CELEBRATION
+        a.follower.start('face', time.monotonic())
+        a.companion.transition(State.BREAK, time.monotonic())
+        a._update_follower_mission(State.CELEBRATION, time.monotonic(), True)
+        self.assertEqual(a.follower.mission, 'come')
+
+    def test_old_phone_checkin_cannot_cancel_break_approach(self):
+        a = self.app
+        a.follow = True
+        a.follower_seen_state = State.FOCUS
+        a.phone_checkin = True
+        a.companion.transition(State.BREAK, time.monotonic())
+        a._update_follower_mission(State.FOCUS, time.monotonic(), True)
+        a._phone_checkin_moves(STOP, time.monotonic())
+        self.assertFalse(a.phone_checkin)
+        self.assertEqual(a.follower.mission, 'come')
+
+    def test_break_double_tap_reverses_and_does_not_restart_approach(self):
+        a = self.app
+        a.follow = True
+        a.companion._break_after_focus = True
+        a.companion.transition(State.BREAK, time.monotonic())
+        a.follower_seen_state = State.BREAK
+        a.follower.start('come', time.monotonic())
+        a.follower.approached = True
+        a.handle_taps([2], time.monotonic())
+        self.assertFalse(a.companion.break_pending)
+        self.assertEqual(a.follower.mission, 'retreat')
+        a._update_follower_mission(State.BREAK, time.monotonic(), True)
+        self.assertEqual(a.follower.mission, 'retreat')
+
+    def test_automatic_break_expiry_reverses_without_a_tap(self):
+        a = self.app
+        a.config.auto_advance_breaks = True
+        a.config.focus_repeats = 2
+        a.follow = True
+        now = time.monotonic()
+        a.companion.interact('focus', now)
+        a.companion.update(True, a.companion.timer.deadline)
+        a.companion.update(True, a.companion.entered + a.config.celebration_seconds + .001)
+        a.follower_seen_state = State.BREAK
+        a.follower.start('come', now)
+        a.follower.approached = a.came_over = True
+        a.companion.update(True, a.companion.timer.deadline)
+        a._update_follower_mission(State.BREAK, time.monotonic(), True)
+        self.assertEqual(a.companion.state, State.FOCUS)
+        self.assertEqual(a.follower.mission, 'retreat')
+
+    def test_break_ack_before_robot_moves_cancels_approach_without_reversing(self):
+        a = self.app
+        a.follow = True
+        a.companion._break_after_focus = True
+        a.companion.transition(State.BREAK, time.monotonic())
+        a.follower.start('come', time.monotonic())
+        a.handle_taps([2], time.monotonic())
+        self.assertIsNone(a.follower.mission)
+        a._update_follower_mission(State.CELEBRATION, time.monotonic(), True)
+        self.assertIsNone(a.follower.mission)
 
 
 class HardwareAdapterTests(unittest.TestCase):

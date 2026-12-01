@@ -29,14 +29,19 @@ class Config:
     habit_xp: int = 15
     focus_seconds: float = 25 * 60
     break_seconds: float = 5 * 60
+    auto_advance_breaks: bool = False  # robot profile: countdown immediately, resume subsequent rounds
     greeting_seconds: float = 2
     celebration_seconds: float = 3
     sleep_seconds: float = 60
     attention_grace_seconds: float = 15
     attention_nudge_seconds: float = 60
     phone_score: float = 0.55
-    phone_grace_seconds: float = 12
-    phone_cooldown_seconds: float = 120
+    phone_grace_seconds: float = 8
+    phone_miss_grace_seconds: float = 1.5
+    phone_followup_seconds: float = 15
+    phone_clear_seconds: float = 5
+    phone_ack_seconds: float = 20
+    phone_cooldown_seconds: float = 60
     phone_min_frames: int = 4
     phone_approach_seconds: float = 2
     autonomy_enabled: bool = False
@@ -161,7 +166,8 @@ class Config:
                 raise ValueError(f'{name} must be in (0, 1]')
         if self.auto_turn_seconds > 2:
             raise ValueError('Autonomous facing must be bounded to at most two seconds')
-        for name in ('phone_grace_seconds','phone_cooldown_seconds','phone_approach_seconds'):
+        for name in ('phone_grace_seconds','phone_miss_grace_seconds','phone_followup_seconds',
+                     'phone_clear_seconds','phone_ack_seconds','phone_cooldown_seconds','phone_approach_seconds'):
             value = getattr(self,name)
             if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f'{name} must be positive and finite')
@@ -173,7 +179,7 @@ class Config:
             raise ValueError('phone_score must be in (0, 1]')
         if self.auto_turn_speed > min(self.turn_speed, self.forward_speed):
             raise ValueError('Autonomous turn speed must not exceed configured movement limits')
-        for name in ('fullscreen', 'mirror', 'rotate_180', 'camera_flip', 'invert_left',
+        for name in ('auto_advance_breaks', 'fullscreen', 'mirror', 'rotate_180', 'camera_flip', 'invert_left',
                      'invert_right', 'cliff_pull_up', 'cliff_active_state', 'tap_pull_up',
                      'tap_active_state', 'footprint_verified', 'rear_verified',
                      'ir_pull_up', 'ir_active_state', 'autonomy_enabled', 'ultrasonic_echo_protected',

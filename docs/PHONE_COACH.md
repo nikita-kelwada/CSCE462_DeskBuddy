@@ -10,8 +10,9 @@ proof of attention. No claim of measured recognition accuracy is made.
 - **Settings → Phone-use reminders** enables the feature; default is off.
   It runs only during an unpaused Focus phase. Breaks, idle, sleep and pause
   suspend it and clear pending motion/evidence.
-- The current Pi profile uses `vision_backend: "person"`. One NanoDet inference
-  supplies COCO class 0 (person) and class 67 (cell phone); no new model, service
+- The current Pi profile uses `vision_backend: "person"`. NanoDet supplies
+  COCO class 0 (person) and class 67 (cell phone); a stationary focus check can
+  use one additional person-area crop to look for a missed phone. No new model, service
   or subscription is required. The legacy HOG/YuNet-only backend does not assess
   phone presence and reports unknown.
 - Assessment needs exactly one fresh body detection of sufficient apparent size.
@@ -21,41 +22,44 @@ proof of attention. No claim of measured recognition accuracy is made.
   unknown and no reminder. The largest visible person is used for steering;
   phone coaching parks when phone assessment is ambiguous.
 - At the default threshold, phone confidence must exceed **0.55**, with at least
-  **four distinct positive camera frames spanning 12 seconds**, without a
-  negative/unknown/off-center frame or a gap longer than `camera_timeout`.
-  Control-loop ticks cannot count the same camera frame repeatedly. Movement
-  clears evidence; assessment waits 0.8 seconds after the last motor output.
+  **four distinct positive camera frames spanning 8 seconds**. The robot profile
+  uses threshold 0.25. Off-center detections count, and brief gaps of up to 1.5 s
+  preserve evidence without counting as positive frames. Control-loop ticks
+  cannot count the same camera frame repeatedly. Assessment waits 0.8 seconds
+  after motor output; movement and unknown frames cannot establish phone absence.
 - **The robot profile (`config.deskbuddy.json`) uses `phone_score` 0.25 and
   `phone_grace_seconds` 8.** Measured on the robot 2026-11-29 with the camera at
   table height: a phone held up at chest height scored 0.20-0.44 (never 0.55);
   with no phone in view the score never exceeded 0.12. At 0.25 the longest
   unbroken run was 9.4 s, so 12 s never triggered. `--demo` overrides the grace to 3 s.
-  The robot profile also shortens the phone check-in cooldown to 60 s
-  (`phone_cooldown_seconds`) so the check-in can be shown again during a demo.
-- A qualifying detection sends an event, notice reaction and `phone_reminder`
-  sound (a meow with the robot's `cat` audio backend). Further reminders have a
-  **120-second cooldown**. The timer keeps running; no focus score or penalty is
-  inferred. Enable robot audio (`--sound`, as in the Pi launcher), unmute it and
-  verify the speaker. Browser chimes are separate from the robot meow.
-- While enabled during focus, an off-center visible person can trigger short
-  facing turns after one second: at most 0.6 seconds per turn, with a minimum
-  three seconds between turn starts. It stops when centered and does not search
-  blindly after losing the person. Movement still needs fresh valid range data.
-  There is no pan/tilt hardware; the whole robot rotates. A person leaving the
-  camera view cannot be tracked until they are seen again.
-- **Approach on check-in** is a separate default-off preference. After a reminder,
-  it permits up to two seconds of forward movement while centered, stopping at
-  `max(near_m, follow_target_m)` or on target/sensor loss. It never reverses for
-  this feature. This is a short check-in, not guaranteed arrival at the user.
-- Facing/approach requests are capped at 0.3 command power and the corresponding
-  configured speed limit. The L298N driver still applies its existing trims,
-  minimum duty and full-power starting kick; command power is not measured speed
-  or stopping distance. The independent safety monitor, directional cliff
-  interlocks, motor inhibition and watchdogs remain authoritative.
-- Master off, snooze, pause and safety faults cancel pending approach. Snooze or
-  a double tap during focus suspends the feature for five minutes. Robot Park
-  also snoozes it. Enabled/approach preferences persist in SQLite; transient
-  evidence, cooldown, counts and snooze do not survive a process restart.
+- The first qualifying detection sends a notice and `phone_reminder` hiss while
+  staying parked. If positive detection continues, a second reminder is eligible
+  **15 seconds later**. After that follow-up, reminders are quiet for **60 seconds**;
+  camera assessment continues throughout. If the phone remains visible, another
+  cue cycle can start after that quiet period. The focus timer keeps running.
+- Five seconds of distinct, clear person-visible frames with no phone ends the
+  episode. A later pickup needs another eight seconds of evidence and can trigger
+  a new cue before the previous episode's quiet deadline. Camera loss, uncertain
+  scores and held boxes are unknown, not evidence the phone was put away.
+- **Approach on check-in** is a separate default-off preference. Only the follow-up
+  can request an approach, at most once per continuous episode. The main controller
+  hands that request to the existing follower for facing and approaching. There
+  are no idle phone-centering turns to interrupt observation. The robot stays by
+  the user for up to eight seconds after arriving, then backs away. Confirmed
+  phone absence or acknowledgement interrupts an ongoing approach and returns it
+  immediately. A front edge cancels the check-in without an automatic return.
+- Actual motion uses the follower's configured speed and the existing driver
+  trims, minimum duty and starting kick. Command power is not measured speed or
+  stopping distance. Independent safety monitoring, cliff interlocks, motor
+  inhibition and watchdogs remain authoritative.
+- Double tap during focus acknowledges the cue and allows **20 seconds** to
+  respond while observation continues. It interrupts the approach immediately.
+  Explicit **Snooze 5 min** and Robot Park still silence reminders for five minutes.
+  Master off, pause, break and safety faults reset the reminder sequence.
+  Enabled/approach preferences persist in SQLite; transient episode state does not.
+- Enable robot audio (`--sound`, as in the Pi launcher), unmute it and verify the
+  speaker. Browser chimes are separate from the robot hiss. No focus score or
+  penalty is inferred from phone detection.
 - Legacy face visibility reminders are suspended while phone coaching is enabled,
   so looking down to write does not by itself cause a reminder. The feature uses
   the existing local vision worker and does not expose a browser camera stream.
@@ -65,7 +69,8 @@ Implementation: `deskbuddy/hardware.py` (classes/association),
 (timer/safety/audio integration), `web_app.py` and `web/` (controls/persistence).
 Tunables in `deskbuddy/config.py` may be overridden in the robot JSON:
 `phone_score`, `phone_grace_seconds`, `phone_min_frames`,
-`phone_cooldown_seconds`, `phone_approach_seconds` (at most three seconds).
+`phone_miss_grace_seconds`, `phone_followup_seconds`, `phone_clear_seconds`,
+`phone_ack_seconds`, `phone_cooldown_seconds`, `phone_approach_seconds` (request lifetime).
 
 ## Validate the baseline on the assembled robot
 
@@ -78,24 +83,26 @@ python3 scripts/check_phone_coach.py --config config.deskbuddy.json --duration 6
 
 This initializes the production camera and detector, with **no GPIO, motor or
 speaker initialization**. It draws person/phone boxes locally and prints state,
-confidence, frame counts and `WOULD MEOW`. Omit `--window` over SSH; optionally use
+confidence, frame counts and `WOULD HISS`. Omit `--window` over SSH; optionally use
 `--output /tmp/phone-check.jpg` to inspect the last annotated frame. A saved photo
 can be checked once with `--image /path/to/photo.jpg --output /tmp/result.jpg`;
 a still image does not validate temporal recognition or camera throughput.
 
 1. Use the final camera position, ordinary desk lighting, one person and visible
    upper body/hands. Confirm the person box is steady while typing or writing.
-2. Hold/use a clearly visible phone near your body for longer than 12 seconds.
-   Confirm associated detections and `WOULD MEOW`. If it keeps resetting, inspect
+2. Hold/use a clearly visible phone near your body for longer than 8 seconds.
+   Confirm the first `WOULD HISS`, a follow-up 15 seconds later, then 60 seconds
+   without reminders while positive frames keep arriving. If evidence resets, inspect
    framing, lighting, confidence and inference latency before tuning thresholds.
    A small, occluded or edge-on phone may be missed. Record actual outcomes.
 3. Put the phone away. Writing/typing or looking down alone should not trigger
    it. A phone lying visibly within the person's box can still cause a reminder.
 4. Restart the normal controller with `scripts/start_deskbuddy.sh`. In Settings
    enable phone reminders, initially leave approach off, and test a focus session
-   longer than the grace period. Verify the actual meow and event; pause, disable,
+   longer than the grace period. Verify the actual hiss and event; pause, disable,
    snooze, end focus and enter a break to confirm responses stop.
-5. Verify bounded facing with a visible person left/right, then target loss.
+5. Verify that the first cue remains parked even for an off-center person.
+   Check a follow-up approach with a visible person left/right, then target loss.
    First test wheel output with the chassis supported. Test approach separately
    only after checking actual cliff placement, turn direction, sonar coverage,
    kick-start behavior, clearances and stop distance. Confirm camera loss, range
