@@ -83,7 +83,7 @@ Expand **Robot → Simulation controls**; most steps use those buttons. Watch th
 | 4 | **Tap** | **Tap input**, **Double tap**, **Triple tap** | 1 = hearts (happy), 2 = stars (excited), 3 = hearts + purr. Tap while asleep = "!" (surprised) and it wakes up |
 | 5 | **Focus companion** | Focus → **Start focus** | Cat reads a book (pages turn), countdown top-right |
 | 6 | **Session completion** | Wait for the 20 s focus to end | Confetti, stars, "Session complete!" |
-| 7 | **Break reminder** | Right after the celebration | "Break time!", blinking "!", repeating mew, **Got it, taking a break** appears on the Focus tab. Press it (or **Double tap**): reminder stops, "Stretch & rest your eyes" |
+| 7 | **Break reminder** | Right after the celebration | "Break time!", blinking "!", repeating mew, **Got it, taking a break** appears on the Focus tab. Press it (or **tap once**): reminder stops, "Stretch & rest your eyes" |
 | 8 | **Focus check-in** | Start focus, press **Face signal on / off** (face hidden), wait ~3 s | "Still there?" + activity log entry. **Double tap** during focus snoozes check-ins for 5 min |
 
 ### Movement and safety (simulated wheels)

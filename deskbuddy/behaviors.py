@@ -9,7 +9,8 @@ Use cases (One Pager):
                     Break over with rounds left -> waits the same way for a tap to start focus.
   Presence          person gone away_seconds while IDLE -> WAITING; returns -> "welcome back"
   Idle / sleep      no activity for sleep_seconds -> SLEEPING
-  Tap               1 tap = happy, 2 taps = excited (or acknowledge), 3 = purr; waking = surprised
+  Tap               At session boundaries one tap acknowledges and stays silent; otherwise 1 = happy,
+                    2 = excited, 3 = purr; waking = surprised
                     (4+ taps are handled by the app: show the phone address on screen)
 """
 from enum import Enum
@@ -119,7 +120,7 @@ class Companion:
         elif state == State.IDLE and previous == State.BREAK:
             self.sounds.append('break_over')
         self._break_after_focus = False
-        sound = {State.GREETING: 'greeting', State.FOCUS: 'excited', State.BREAK: 'break_alert',
+        sound = {State.GREETING: 'greeting', State.FOCUS: 'greeting', State.BREAK: 'break_alert',
                  State.CELEBRATION: 'celebration'}.get(state)
         if sound:
             self.sounds.append(sound)
@@ -151,7 +152,6 @@ class Companion:
         if self.timer.deadline is None and self.timer.paused_remaining is None:
             self.timer.start(self.break_length(), now)
         self.react('happy', now)
-        self.sounds.append('tap')
         return True
 
     def start_next_round(self, now):
@@ -177,16 +177,16 @@ class Companion:
     def tap(self, count, now):
         """A finished group of `count` taps. Returns a short description for the activity feed."""
         self.last_activity = now
-        # A waiting break or next focus round starts only on a DOUBLE tap (2-3 taps): a single bump of
-        # the desk must not start anything (2026-12-01). Website buttons still start them directly.
-        if count in (2, 3) and self.start_next_round(now):
+        # At session boundaries, a single tap is the intentional acknowledgment. Keep it silent so
+        # the transition cue is not mistaken for an ordinary playful tap.
+        if self.focus_pending and self.start_next_round(now):
             return f'Tap: focus round {self.cycle} of {self.cycles} started. Lock in!'
         if self.state == State.SLEEPING:
             self.react('surprised', now)
             self.sounds.append('surprised')
             self.wake(now)
             return 'Tap woke the cat up.'
-        if count in (2, 3) and self.acknowledge(now):
+        if self.alert_active(now) and self.acknowledge(now):
             return 'Tap: break acknowledged, timer started. Relax!'
         if count == 1:
             self.react('happy', now)
@@ -236,6 +236,7 @@ class Companion:
             self._break_after_focus = self.celebrate_then_break
             self.transition(State.BREAK if self.celebrate_then_break else State.IDLE, now)
         elif self.state == State.BREAK and self.timer.expired(now):
+            self.break_pending = False
             if not self.focus_pending:
                 self._reward_event("break_complete")
             if 0 < self.cycle < self.cycles:

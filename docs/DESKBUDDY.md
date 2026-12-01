@@ -34,9 +34,9 @@ Log goes to `~/deskbuddy.log`. Delete the file from `~/.config/autostart` to tur
 | Greeting | Sleeping or waiting cat + person seen by the camera **or** something approaching the HC-SR04 inside `presence_range_m` → hop, "Hi!" / "Welcome back!", trill |
 | Focus companion | Set lengths and cycles in **Timer settings**, then start focus in the web app. The cat reads a book with turning pages; countdown top-right. The robot stays parked. |
 | Session completion | Focus timer ends → confetti, "Session complete!", meow; little wiggle dance if Follow is on |
-| Break reminder | Then BREAK: "Break time!" + a mew every 1.5 s (max `break_alert_seconds`) until you **double tap** or press *Got it* in the web app. If Follow is on it drives over to you first. |
+| Break reminder | Then BREAK: "Break time!" + a mew every 1.5 s (max `break_alert_seconds`) until you **tap once** or press *Got it* in the web app. If Follow is on it drives over to you first. |
 | Presence detection | Nobody seen for `away_seconds` → WAITING ("waiting…", "?"). Coming back → "Welcome back!" |
-| Tap interaction | MPU6050: **1 tap** happy (hearts), **2 taps** excited (stars) / acknowledge break / snooze focus check-ins, **3 taps** purr, **4+ taps** show the phone address + code. Tapping a sleeping cat = surprised "!" + wakes up. |
+| Tap interaction | MPU6050: At a waiting session boundary, **1 tap** starts the break or next focus round silently. Otherwise **1 tap** is happy (hearts), **2 taps** excited (stars) / snooze focus check-ins, **3 taps** purr, **4+ taps** show the phone address + code. Tapping a sleeping cat = surprised "!" + wakes up. |
 | Idle / sleep | No activity for `sleep_seconds` → sleeping cat (gradual: idle → waiting → sleeping) |
 | Sound interaction | not implemented (no microphone on this build) |
 

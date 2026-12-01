@@ -4,20 +4,26 @@ const $ = id => document.getElementById(id);
 let state=null,receivedAt=0,busy=false,selectedMode='focus',connected=false,currentView='desk';
 let rewardSignature='';
 let taskSignature='',historySignature='',eventSignature='',lastEventId=null,audioContext=null,noticeTimer;
-let lofiUrl='',lofiGesture=false,lofiPriming=false,lofiFetchPending=false,lofiRetryAfter=0,lofiEnabled=localStorage.getItem('deskbuddy-lofi-enabled')!=='false';
-function primeLofi(){
-  const audio=$('lofi-audio');if(!lofiEnabled||!audio.src||lofiPriming)return;
-  audio.muted=true;lofiPriming=true;
-  audio.play().then(()=>{if(!(lofiEnabled&&state?.state==='focus'&&!state.paused))audio.pause();})
-    .catch(()=>{}).finally(()=>{audio.muted=false;lofiPriming=false;});
+let lofiUrl='',lofiFetchPending=false,lofiRetryAfter=0,lofiEnabled=localStorage.getItem('deskbuddy-lofi-enabled')!=='false';
+function startLofiFromGesture(){
+  if(!lofiEnabled)return;
+  const audio=$('lofi-audio');
+  if(!audio.src){$('lofi-status').textContent='Lo-fi is loading. Music will start when the stream is ready.';refreshLofi(true);return;}
+  audio.muted=false;audio.volume=.18;
+  audio.play().then(()=>$('lofi-start').hidden=true).catch(error=>{
+    $('lofi-status').textContent=error.name==='NotAllowedError'?'Your browser blocked auto-play. Tap “Start music” here to hear lo-fi.':'Could not start the lo-fi stream. Tap to retry.';
+    $('lofi-start').hidden=false;
+  });
 }
-function syncLofi(allowStart=false){
+function syncLofi(){
   const audio=$('lofi-audio'),focused=state?.state==='focus'&&!state.paused,shouldPlay=lofiEnabled&&focused;
-  if(allowStart){lofiGesture=true;if(!focused){primeLofi();return;}}
-  if(!shouldPlay){audio.pause();return;}
+  if(!shouldPlay){audio.pause();$('lofi-start').hidden=true;return;}
   audio.muted=false;audio.volume=.18;
   if(!audio.src&&lofiUrl)audio.src=lofiUrl;
-  if(lofiGesture)audio.play().catch(()=>{$('lofi-status').textContent='Focus is active. Start it once from this page to allow music.';});
+  audio.play().then(()=>$('lofi-start').hidden=true).catch(error=>{
+    $('lofi-status').textContent=error.name==='NotAllowedError'?'Your browser blocked auto-play. Tap “Start music” here to hear lo-fi.':'Could not start the lo-fi stream. Tap to retry.';
+    $('lofi-start').hidden=false;
+  });
 }
 async function refreshLofi(force=false){
   if(lofiFetchPending||(!force&&Date.now()<lofiRetryAfter))return;
@@ -29,7 +35,7 @@ async function refreshLofi(force=false){
     const result=await response.json();lofiUrl=result.url;
     if(!$('lofi-audio').src||$('lofi-audio').paused)$('lofi-audio').src=lofiUrl;
     $('lofi-status').textContent=lofiEnabled?'Lo-fi is ready. Music plays during focus and pauses during breaks.':'Lo-fi is off.';
-    if(lofiGesture){if(state?.state==='focus'&&!state.paused)syncLofi();else primeLofi();}
+    if(state?.state==='focus'&&!state.paused)syncLofi();
   }catch{$('lofi-status').textContent='Lo-fi stream is unavailable right now. Retrying shortly.';}
   finally{lofiFetchPending=false;}
 }
@@ -249,7 +255,7 @@ function updateTimer(){
   const remaining=celebrating?0:timing?state.remaining-(state.paused||waiting?0:(performance.now()-receivedAt)/1000):total;
   $('countdown').textContent=clock(remaining);$('timer-progress').style.width=`${timing&&total?Math.min(100,Math.max(0,1-remaining/total)*100):0}%`;
   $('timer-state').textContent=celebrating?'CELEBRATING':state.paused?'PAUSED':timing?mode.toUpperCase():'READY';
-  $('timer-caption').textContent=state.break_pending?(state.break_running?'Break is counting down. Double tap to acknowledge it and send the robot back.':'Focus done! Double-tap the robot (or press Start break) to start your break.'):state.focus_pending?`Break over. Double-tap the robot (or press Start focus round ${state.cycle+1}) to lock back in.`:celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
+  $('timer-caption').textContent=state.break_pending?(state.break_running?'Break is counting down. Tap once to acknowledge it and send the robot back.':'Focus done! Tap the robot once (or press Start break) to start your break.'):state.focus_pending?`Break over. Tap the robot once (or press Start focus round ${state.cycle+1}) to lock back in.`:celebrating?'A little celebration before the next step.':state.paused?'Session paused.':timing?mode==='focus'?`Focus${state.cycles>1?' round':' session'}${roundsText()} active.`:`Break${roundsText()} active.`
     :`Focus ${minutesText(state.focus_seconds)} · Break ${minutesText(state.break_seconds)}`;
   const button=$('timer-main'),icon=element('span','',`pixel-icon ${timing&&!state.paused?'icon-pause':'icon-play'}`);icon.setAttribute('aria-hidden','true');
   const label=celebrating?'Celebrating…':state.break_pending?(state.break_running?'Acknowledge break':'Start break'):state.focus_pending?`Start round ${state.cycle+1}`
@@ -262,7 +268,7 @@ function updateTimer(){
   if($('study-progress').textContent!==progress)$('study-progress').textContent=progress;
 }
 $('timer-main').addEventListener('click',()=>{if(!state)return;
-  if(state.focus_pending||state.state==='focus'&&state.paused||!['focus','break'].includes(state.state)&&selectedMode==='focus')syncLofi(true);
+  if(state.focus_pending||state.state==='focus'&&state.paused||!['focus','break'].includes(state.state)&&selectedMode==='focus')startLofiFromGesture();
   if(state.break_pending||state.focus_pending)return command('robot',{action:'acknowledge'});   // same as a tap
   const active=['focus','break'].includes(state.state);command('timer',{action:active?state.paused?'resume':'pause':selectedMode==='focus'?'start':'break'});});
 $('timer-settings-open').addEventListener('click',openTimerSettings);
@@ -304,12 +310,14 @@ $('browser-sound').addEventListener('change',()=>{if($('browser-sound').checked)
 $('lofi-enabled').checked=lofiEnabled;
 $('lofi-enabled').addEventListener('change',()=>{
   lofiEnabled=$('lofi-enabled').checked;localStorage.setItem('deskbuddy-lofi-enabled',String(lofiEnabled));
+  if(!lofiEnabled)$('lofi-start').hidden=true;
   $('lofi-status').textContent=lofiEnabled?'On by default. Music pauses during breaks.':'Lo-fi is off.';
-  if(lofiEnabled&&!lofiUrl)refreshLofi(true);syncLofi(true);
+  if(lofiEnabled&&!lofiUrl)refreshLofi(true);syncLofi();
 });
+$('lofi-start').addEventListener('click',startLofiFromGesture);
 $('lofi-audio').volume=.18;
 $('lofi-audio').addEventListener('waiting',()=>{if(lofiEnabled&&state?.state==='focus'&&!state.paused)$('lofi-status').textContent='Buffering Lilo-Fi…';});
-$('lofi-audio').addEventListener('playing',()=>{$('lofi-status').textContent='Lilo-Fi is playing during focus.';});
+$('lofi-audio').addEventListener('playing',()=>{$('lofi-status').textContent='Lilo-Fi is playing during focus.';$('lofi-start').hidden=true;});
 $('lofi-audio').addEventListener('stalled',()=>{if(lofiEnabled)$('lofi-status').textContent='Lilo-Fi stream stalled. Trying to reconnect…';});
 $('lofi-audio').addEventListener('error',()=>{if(lofiEnabled){lofiUrl='';refreshLofi(true);}});
 // Renewable manual leases. Every stop has a newer sequence than its renewals.
@@ -399,7 +407,6 @@ async function poll(){
   finally{setTimeout(poll,700);}
 }
 for(const b of document.querySelectorAll('[data-drive]'))b.disabled=true;
-document.addEventListener('pointerdown',()=>{if(lofiEnabled){lofiGesture=true;if(state?.state!=='focus')primeLofi();}},{capture:true});
 setView(new URLSearchParams(location.search).get('view')==='hardware'?'robot':'desk');
 setInterval(updateTimer,250);poll();
 

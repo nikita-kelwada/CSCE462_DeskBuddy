@@ -210,7 +210,7 @@ class Application:
 
     # ------------------------------------------------------------ companion inputs
     def acknowledge(self, now):
-        """Double tap / web button: stop the break reminder, or snooze focus check-ins."""
+        """Tap / web button: stop the break reminder, or snooze focus check-ins."""
         if self.companion.acknowledge(now):
             # 2026-12-01: the robot stays by the user for the whole break; it backs away when the
             # next focus round starts (or the session ends): _update_follower_mission on BREAK -> *
@@ -257,7 +257,10 @@ class Application:
                 self.companion.react('notice', now, 1)
                 self.notify('reaction', f'{count} taps: showing phone connection info.')
                 continue
-            if count in (2, 3) and self.companion.alert_active(now) and not self.companion.focus_pending:
+            if self.companion.focus_pending or (count == 1 and self.companion.alert_active(now)):
+                self.acknowledge(now)
+                continue
+            if count in (2, 3) and self.companion.alert_active(now):
                 self.acknowledge(now)
                 continue
             if self.companion.state == State.FOCUS and self.phone_checkin and count <= 3:
@@ -402,7 +405,7 @@ class Application:
 
     def _update_follower_mission(self, before, now, person_seen):
         """Follow = the study-session helper (only while Follow is on):
-          break starts       -> come over to the user (they double-tap to start the break timer)
+          break starts       -> come over to the user (they tap once to start the break timer)
           during the break   -> stay by the user
           next focus starts  -> back away to retreat_distance_m, if it came over (out of their space);
           (or session over)     also when the last break ends and the session finishes
@@ -488,7 +491,7 @@ class Application:
         present = (detected and not far_away) or arrival
         self.companion.update(present, now)
         if self.companion.focus_pending and not was_pending:
-            self.notify('focus', f'Break over. Double-tap the robot to start focus round '
+            self.notify('focus', f'Break over. Tap the robot once to start focus round '
                                  f'{self.companion.cycle + 1} of {self.companion.cycles}.')
         trace = (self.companion.state.value, present, far_away, arrival)
         if trace != self.presence_trace:

@@ -156,13 +156,13 @@ class CatEffects:
                     self.label(pygame, surface, '!', (cat_rect.right + unit * 3, cat_rect.top + unit * 4), CYAN,
                                max(40, height // 5))
                 self.bubble(pygame, surface, 'Break over!', cat_rect, CYAN)
-                self.label(pygame, surface, 'double tap to start focus', (width // 2, height - small), WHITE, small)
+                self.label(pygame, surface, 'tap once to start focus', (width // 2, height - small), WHITE, small)
             elif companion.alert_active(now):
                 if now % 0.8 < 0.5:
                     self.label(pygame, surface, '!', (cat_rect.right + unit * 3, cat_rect.top + unit * 4), ORANGE,
                                max(40, height // 5))
                 self.bubble(pygame, surface, 'Break time!', cat_rect, ORANGE)
-                self.label(pygame, surface, 'double tap to start break', (width // 2, height - small), WHITE, small)
+                self.label(pygame, surface, 'tap once to start break', (width // 2, height - small), WHITE, small)
             else:
                 self.bubble(pygame, surface, 'Stretch & rest your eyes', cat_rect, GREEN)
         elif state == 'waiting':

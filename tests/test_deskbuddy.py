@@ -58,9 +58,8 @@ class UseCaseTests(unittest.TestCase):
         self.pet.drain_sounds()
         self.pet.update(True, 15.1)
         self.assertEqual(self.pet.drain_sounds(), ['break_alert'])   # cue repeats every 3 s
-        self.assertNotIn('acknowledged', self.pet.tap(1, 16))        # one tap (a desk bump) doesn't start it
-        self.assertTrue(self.pet.alert_active(16))
-        self.assertIn('acknowledged', self.pet.tap(2, 16))           # a double tap does
+        self.assertIn('acknowledged', self.pet.tap(1, 16))            # one tap starts the break
+        self.assertNotIn('tap', self.pet.drain_sounds())               # boundary tap is silent
         self.assertFalse(self.pet.alert_active(16))
         self.assertAlmostEqual(self.pet.timer.remaining(16), 20)     # ...and starts the break timer
         self.pet.update(True, 19)
@@ -111,9 +110,10 @@ class UseCaseTests(unittest.TestCase):
         self.assertIn('focus_ready', pet.drain_sounds())
         pet.update(True, 40)
         self.assertEqual(pet.state, State.BREAK)                                # no tap: still waiting
-        self.assertNotIn('round 2', pet.tap(1, 40))                             # single tap: still waiting
-        self.assertEqual(pet.state, State.BREAK)
-        self.assertIn('round 2 of 2', pet.tap(2, 40))                           # double tap: lock back in
+        self.assertIn('round 2 of 2', pet.tap(1, 40))                          # one tap starts focus
+        boundary_sounds = pet.drain_sounds()
+        self.assertIn('greeting', boundary_sounds)                             # upbeat trill, not a meow
+        self.assertNotIn('tap', boundary_sounds)
         self.assertEqual((pet.state, pet.cycle), (State.FOCUS, 2))
         self.assertAlmostEqual(pet.timer.remaining(40), 10)
         pet.update(True, 50); pet.update(True, 52); self.assertEqual(pet.state, State.BREAK)
@@ -793,10 +793,7 @@ class ApplicationTests(unittest.TestCase):
         self.tick_for(.1)
         self.assertTrue(a.companion.focus_pending)                 # break over: waits for a tap
         self.assertEqual(a.companion.state, State.BREAK)
-        a.handle_taps([1], time.monotonic())                       # single tap: nothing starts
-        self.tick_for(.03)
-        self.assertEqual(a.companion.state, State.BREAK)
-        a.handle_taps([2], time.monotonic())                       # double tap: next round
+        a.handle_taps([1], time.monotonic())                       # one silent tap starts next round
         self.tick_for(.03)
         self.assertEqual((a.companion.state, a.companion.cycle), (State.FOCUS, 2))
         self.assertEqual(started[-1], 'retreat')                   # ...and it backs out of the way

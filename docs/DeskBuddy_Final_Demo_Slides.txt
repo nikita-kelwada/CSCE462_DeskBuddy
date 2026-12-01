@@ -236,7 +236,7 @@ Timers use monotonic deadlines rather than blocking sleeps. Pausing stores the r
 With session following enabled, a break can bring the robot toward the user, and the next focus can make it retreat to give the user space. It normally parks during focus apart from those transitions and separately enabled check-ins. Startup restores an interrupted timer paused rather than counting downtime.
 
 Recommended Visuals
-Use one readable state-transition flowchart with tap labels on the two waiting transitions. Put sleeping/greeting/idle/waiting in a smaller side branch. Use cats/gifs/21_equipped_black_focus.gif and cats/gifs/26_equipped_black_break.gif beside the main cycle. For the tap-confirmed transitions, prefer the current web status or a live recording: the existing waiting-break display still contains the outdated text 'double tap to stop,' although the implemented action is tap to start the break.
+Use one readable state-transition flowchart with tap labels on the two waiting transitions. Put sleeping/greeting/idle/waiting in a smaller side branch. Use cats/gifs/21_equipped_black_focus.gif and cats/gifs/26_equipped_black_break.gif beside the main cycle. The robot display and web app now tell the user to tap once to start the break or next focus round.
 
 
 SLIDE 10
