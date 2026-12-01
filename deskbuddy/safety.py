@@ -7,6 +7,8 @@ import time
 log = logging.getLogger(__name__)
 
 
+LIFTED = 'Edges front and back: robot lifted? Put it back on the desk'
+
 class SafetyMonitor:
     def __init__(self, motors, source, ranges, camera, config):
         self.motors, self.source, self.ranges = motors, source, ranges
@@ -24,6 +26,13 @@ class SafetyMonitor:
         self.latched = False
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name='safety', daemon=True)
+
+    @staticmethod
+    def _latch_edge(fault):
+        # Picked up / set down is normal handling: it re-arms by itself once the robot has been back
+        # on the table for safe_settle (2026-12-01: a latched lift froze the robot until a manual
+        # reset). Invalid cliff wiring and latch-mode desk edges still need an explicit reset.
+        return fault != LIFTED
 
     def trip(self, reason, *, latch=False):
         with self.lock:
@@ -52,7 +61,7 @@ class SafetyMonitor:
             if not valid:
                 fault = 'Cliff sensor invalid'
             elif front and back and self.config.cliff_mode == 'directional':
-                fault = 'Edges front and back: robot lifted? Put it back on the desk'
+                fault = LIFTED
             elif self.config.cliff_mode != 'directional' and any(edges.values()):
                 fault = 'Desk edge detected; reposition manually'
             else:
@@ -70,14 +79,14 @@ class SafetyMonitor:
             log.exception('Cliff callback failed')
             fault = 'Cliff sensor exception'
         if fault:
-            self.trip(fault, latch=True)
+            self.trip(fault, latch=self._latch_edge(fault))
 
     def check(self, now=None):
         with self.lock:
             try:
                 edge_fault = self._check_edges()
                 if edge_fault:
-                    self.trip(edge_fault, latch=True)
+                    self.trip(edge_fault, latch=self._latch_edge(edge_fault))
                     return False
                 obstacles = self.source.read_ir()
                 self.previous_ir = obstacles.copy()

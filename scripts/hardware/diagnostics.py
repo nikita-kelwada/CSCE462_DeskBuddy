@@ -100,8 +100,8 @@ FOLLOW_TARGET_CM = 15              # stop when the HC-SR04 reads closer than thi
 FACE_CLOSE_FRAC = 0.45             # ...or when a FACE fills this much of the frame width (~25-30 cm)
 PERSON_CLOSE_FRAC = 0.9            # ...or when a whole-body PERSON box fills this much of the frame width
 CENTER_DEADBAND = 0.35             # detect mode only: LEFT / CENTER / RIGHT labels
-FOLLOW_SPEED = 0.5                 # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
-KICK_TIME = 0.1                    # s of full power at the start of each move to break static friction
+FOLLOW_SPEED = 0.55                # motor power during follow moves (0-1); AA pack on the driver since 2026-12-01
+KICK_TIME = 0.0                    # s of full power at the start of each move (0: the AA pack needs no kick and it jerked)
                                    #   (0.12 was too short on the weak 5 V motor supply)
 TURN_PULSE = 0.30                  # s per steering nudge when the person is at the image edge
 TURN_PULSE_MIN = 0.15              # s per nudge when they're just off-center (scaled in between)
@@ -140,12 +140,21 @@ DISPLAY_FLIP = False               # True if the screen is mounted upside down
 SHOW_CAT_IN_FOLLOW = True          # follow mode shows the cat on the screen (set False to run without)
 SPRITE_DIRS = [str(ROOT / "assets" / "cats")]
 FORWARD_PULSE = 0.35               # (park/steer checks only now - following drives continuously)
-STEER_GAIN = 1.2                   # how hard it steers toward the person while driving (higher = sharper)
-STEER_MAX = 0.5                    # inside wheel never fully stops (one wheel alone can't pivot it)
+STEER_GAIN = 0.3                   # how hard it steers toward the person while driving (higher = sharper)
+                                   # 0.5 drove an S: the camera is ~0.35 s behind, so strong steering overshoots
+STEER_MAX = 0.25                   # inside wheel never fully stops (one wheel alone can't pivot it)
+STEER_RATE = 1.0                  # steering changes by at most this much per second: a slow merge, not a swerve
+STEER_DEADBAND = 0.12               # |off| below this counts as centred: drive dead straight (no weaving)
+AIM_X = 0.25                       # before driving: turn in place until they're within this of centre, then
+                                   #  drive straight at them (the diagonal, not an S of curves)
+TURN_IN_PLACE_DRIVING_X = 0.7      # already driving: only stop and re-aim if they're this far off
+TURN_POWER = 0.75                  # turns in place and edge back-offs need more push than driving
 TURN_SLOWDOWN = 0.3                # forward speed drops by up to this fraction while curving, so the turn wins
 LOST_TURN_X = 0.3                  # lost them while driving, last seen this far off-centre: turn that way at once
 MIN_DUTY = 0.30                    # wheel power below this stalls the motor, so it's treated as stopped
 EDGE_BACKOFF = 0.80                # s to reverse after a front edge (longer = backs up further)
+EDGE_REFLEX_TIME = 0.35            # the cliff callback itself reverses this long, at once (no waiting
+EDGE_REFLEX_POWER = 0.8            #  for the main loop: braking then reversing ~0.15 s later nearly fell)
 LOST_TIMEOUT = 1.5                 # s without a detection before searching
 SEARCH = True                      # turn in small steps to look for someone when nobody is seen
 FOLLOW_SECONDS = 120               # follow mode stops itself after this
@@ -216,6 +225,26 @@ class Drive:
         self.left = (PWMOutputDevice(IN1, frequency=500), PWMOutputDevice(IN2, frequency=500))
         self.right = (PWMOutputDevice(IN3, frequency=500), PWMOutputDevice(IN4, frequency=500))
         self.lock = threading.Lock()   # sensor callbacks and the main loop both touch the motors
+        self.reflex_until = 0.0        # edge reflex running: every other move/brake is ignored until then
+
+    def in_reflex(self):
+        return time.monotonic() < self.reflex_until
+
+    def cancel_reflex(self):
+        self.reflex_until = 0.0
+
+    def reflex(self, left, right, seconds=EDGE_REFLEX_TIME, speed=EDGE_REFLEX_POWER):
+        """Edge reflex, called from the cliff callback: drive away from the edge AT ONCE and ignore
+        the main loop (it may be mid-drive) for `seconds`, then brake."""
+        until = time.monotonic() + seconds
+        self.reflex_until = until
+        self.wheels(left, right, speed=speed, force=True)
+
+        def done():
+            if self.reflex_until == until:        # not cancelled or replaced meanwhile
+                self.reflex_until = 0.0
+                self.brake()
+        threading.Timer(seconds, done).start()
 
     @staticmethod
     def _set(pins, direction, invert, trim):
@@ -224,8 +253,10 @@ class Drive:
         pins[0].value = trim if direction > 0 else 0
         pins[1].value = trim if direction < 0 else 0
 
-    def move(self, left, right, speed=SPEED):
+    def move(self, left, right, speed=SPEED, force=False):
         """left/right: 1 forward, -1 backward, 0 coast."""
+        if not force and self.in_reflex():
+            return
         # Trims are only for driving straight. Turning in place (wheels opposite) takes the most
         # torque, so both wheels get full power: trimmed pivots just hummed on the 5 V supply.
         pivot = left * right < 0
@@ -234,9 +265,11 @@ class Drive:
             self._set(self.right, right, RIGHT_INVERT, 1.0 if pivot else RIGHT_TRIM)
             self.en.value = speed if (left or right) else 0
 
-    def wheels(self, left, right, speed=SPEED):
+    def wheels(self, left, right, speed=SPEED, force=False):
         """Smooth differential drive: left/right -1..1 (sign = direction, size = power).
         e.g. wheels(0.5, 1.0) = forward while curving left."""
+        if not force and self.in_reflex():
+            return
         def power(w, trim):
             p = abs(w) * trim * speed
             return 0.0 if p < MIN_DUTY else min(1.0, p)
@@ -251,8 +284,12 @@ class Drive:
                 pins[1].value = 0 if fwd else p
             self.en.value = 1.0     # speed is set per wheel on the IN pins
 
-    def brake(self):
+    def brake(self, force=False):
         """Active brake: both inputs HIGH + enable on shorts the motors -> stops far faster than coasting."""
+        if force:
+            self.cancel_reflex()
+        elif self.in_reflex():
+            return
         with self.lock:
             for p in (*self.left, *self.right):
                 p.on()
@@ -263,6 +300,7 @@ class Drive:
         self.move(0, 0)
 
     def close(self):
+        self.cancel_reflex()
         self.stop()
         for d in (self.en, *self.left, *self.right):
             d.close()
@@ -1068,11 +1106,14 @@ def run_follow():
 
     # Safety first: these brake the instant a sensor sees an edge, whatever the main loop is doing.
     def on_front_edge():
-        d.brake()
+        if b.edge:
+            d.brake(force=True)                     # edges front and back: lifted, just stop
+        else:
+            d.reflex(-1, -1)                        # reverse off it this instant
         front_hit.set()
 
     def on_back_edge():
-        d.brake()
+        d.brake(force=True)                         # also ends a reverse reflex that reached a back edge
 
     f.on_edge(on_front_edge)
     b.on_edge(on_back_edge)
@@ -1086,7 +1127,8 @@ def run_follow():
         d.move(l, r, speed=1.0)                      # kick: full power to get the wheels turning
         time.sleep(min(KICK_TIME, seconds))
         if seconds > KICK_TIME:
-            d.move(l, r, speed=FOLLOW_SPEED)
+            # driving forward: follow speed; turning in place / backing off an edge: more push
+            d.move(l, r, speed=FOLLOW_SPEED if (l > 0 and r > 0) else max(FOLLOW_SPEED, TURN_POWER))
             time.sleep(seconds - KICK_TIME)
         d.brake()
 
@@ -1106,6 +1148,7 @@ def run_follow():
     show("searching")
     turn_sign = 1 if toward_left == (-1, 1) else -1 # +1: slowing the LEFT wheel turns toward image-left
     driving = False                                 # currently rolling (no kick needed)
+    steer_now, steer_at = 0.0, time.time()          # eased steering while driving (see STEER_RATE)
     looks_left = SEARCH_LOOKS
     edge_times = []
     t_end = time.time() + FOLLOW_SECONDS
@@ -1172,8 +1215,9 @@ def run_follow():
                 show("edge", hold=1.5)
                 if len(edge_times) == 1:
                     sfx("hiss")
-                time.sleep(0.15)
-                pulse(-1, -1, EDGE_BACKOFF)
+                while d.in_reflex():                  # the cliff callback is already reversing
+                    time.sleep(0.01)
+                pulse(-1, -1, max(0.0, EDGE_BACKOFF - EDGE_REFLEX_TIME))
                 if stay != "edge":
                     stay, stay_since, faced = "edge", now, False
                 moved = True
@@ -1254,9 +1298,22 @@ def run_follow():
                         status = "CHECK"                  # driving on an old box: stop for a sharp frame
                         d.brake()
                         driving = False
+                    elif raw and abs(off) > (TURN_IN_PLACE_DRIVING_X if driving else AIM_X):
+                        status = "AIM"                    # face them first, then drive straight at them
+                        d.brake()
+                        driving = False
+                        face_turn(off)
+                        moved = True
                     else:
-                        # drive forward and curve toward them: inside wheel slows (stops for sharp turns), never reverses
-                        steer = max(-STEER_MAX, min(STEER_MAX, off * STEER_GAIN)) * turn_sign
+                        # drive forward, gently curving toward them: inside wheel slows, never reverses
+                        aim = 0.0 if abs(off) < STEER_DEADBAND else off
+                        target = max(-STEER_MAX, min(STEER_MAX, aim * STEER_GAIN)) * turn_sign
+                        if not driving:                   # start straight, then ease into the curve
+                            steer_now, steer_at = 0.0, now
+                        step = STEER_RATE * max(0.0, min(0.5, now - steer_at))
+                        steer_now += max(-step, min(step, target - steer_now))
+                        steer_at = now
+                        steer = steer_now
                         forward = 1 - TURN_SLOWDOWN * abs(steer)   # slow down while turning so the turn wins
                         lw, rw = min(1.0, forward * (1 + steer)), min(1.0, forward * (1 - steer))
                         if not driving:                   # kick to get rolling from a stop

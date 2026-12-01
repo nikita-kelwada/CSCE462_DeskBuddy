@@ -279,16 +279,19 @@ class IntegrationTests(unittest.TestCase):
 
         def record_tick(now):
             original_tick(now)
-            trace.append((app.motors.output, app.safety.reason))
+            trace.append((app.motors.output, app.safety.reason, app.follower.drive_motion))
 
         try:
             with patch.object(app, 'tick', side_effect=record_tick):
                 app.run(duration=2.95, demo=True)
-            outputs = [motion for motion, _ in trace]
+            outputs = [motion for motion, _, _ in trace]
             self.assertTrue(any(m.left > 0 and m.right > 0 for m in outputs), 'demo must approach')
             # Follower (hardware diagnostic behaviour): curve toward a person on the left, inside wheel slowed.
-            self.assertTrue(any(0 <= m.left < m.right for m in outputs), 'demo must curve left')
-            edge_outputs = [motion for motion, reason in trace if 'Desk edge' in reason]
+            # The follower curves (no spin-in-place) toward the person on the left; the default
+            # 0.6/s motor ramp is too slow for that short demo segment to show in the output itself.
+            commands = [command for _, _, command in trace]
+            self.assertTrue(any(0 <= m.left < m.right for m in commands), 'demo must curve left')
+            edge_outputs = [motion for motion, reason, _ in trace if 'Desk edge' in reason]
             self.assertTrue(edge_outputs, 'demo must exercise the edge fault')
             self.assertTrue(all(m == STOP for m in edge_outputs))
             self.assertTrue(app.motors.inhibited)
@@ -404,3 +407,94 @@ class IntegrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EdgeHoldAndRampTests(unittest.TestCase):
+    """2026-12-01: crisp edge handling on the AA pack + smooth (non-safety) starts and stops."""
+    def make(self, **kw):
+        from deskbuddy.motors import MotorController, MockMotorDriver
+        c = Config(**kw)
+        m = MotorController(MockMotorDriver(), c, now=0)
+        m.arm(0)
+        return m
+
+    def test_forward_stays_blocked_briefly_after_a_front_edge_clears(self):
+        m = self.make(edge_hold_seconds=1.0, acceleration=100)
+        m.set_edges(True, False)
+        m.set_edges(False, False)                       # flicker: sensor sees table again
+        m.command(Motion(.5, .5), 0.05)
+        self.assertEqual(m.output, STOP)                # still blocked toward the edge
+        m.command(Motion(-.5, -.5), 0.1)
+        self.assertLess(m.output.left, 0)               # backing away is allowed
+
+    def test_no_hold_by_default(self):
+        m = self.make(acceleration=100)
+        m.set_edges(True, False)
+        m.set_edges(False, False)
+        m.command(Motion(.5, .5), 0.05)
+        self.assertGreater(m.output.left, 0)
+
+    def test_backing_away_from_an_edge_skips_the_ramp(self):
+        m = self.make(acceleration=2.0, deceleration=4.0)
+        m.set_edges(True, False)
+        m.command(Motion(-.75, -.75), 0.05)
+        self.assertAlmostEqual(m.output.left, -.75)        # full reverse at once, not ramped
+
+    def test_deceleration_ramps_normal_stops_but_edges_stop_instantly(self):
+        m = self.make(acceleration=100, deceleration=4.0)
+        m.command(Motion(.5, .5), 0.05)
+        self.assertAlmostEqual(m.output.left, .5)
+        m.command(STOP, 0.1)                            # normal stop: eases down (4/s)
+        self.assertTrue(0 < m.output.left < .5)
+        m.set_edges(True, False)                        # cliff: instant, whatever the ramp
+        self.assertEqual(m.output, STOP)
+
+    def test_front_edge_reverses_from_the_interrupt_itself(self):
+        # 2026-12-01: brake-then-wait-for-the-follower (~0.1 s) still let it reach the lip
+        import time
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3, edge_reflex_power=0.8)
+        m.command(Motion(.55, .55), 0.05)
+        m.set_edges(True, False)                        # the cliff callback, no command in between
+        self.assertEqual(m.output, Motion(-.8, -.8))    # already reversing
+        m.set_edges(False, False)                       # sensor back over the table
+        m.command(Motion(.55, .55), time.monotonic())   # a stale 'forward' can't cut the reflex short
+        self.assertEqual(m.output, Motion(-.8, -.8))
+
+    def test_reflex_ends_then_commands_resume(self):
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3)
+        m.command(Motion(.5, .5), 0.05)
+        m.set_edges(True, False)
+        m.reflex_until = 0                              # reflex time is over
+        m.command(STOP, 1.0)
+        self.assertEqual(m.output, STOP)
+
+    def test_back_edge_while_reversing_drives_forward(self):
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3, edge_reflex_power=0.8)
+        m.command(Motion(-.5, -.5), 0.05)
+        m.set_edges(False, True)
+        self.assertEqual(m.output, Motion(.8, .8))
+
+    def test_no_reflex_when_not_driving_into_it_or_lifted(self):
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3)
+        m.set_edges(True, False)                        # parked at the edge (e.g. put down there)
+        self.assertEqual(m.output, STOP)
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3)
+        m.command(Motion(.5, .5), 0.05)
+        m.set_edges(True, True)                         # lifted: no reflex, just stop
+        self.assertEqual(m.output, STOP)
+
+    def test_reflex_stops_if_the_other_edge_appears(self):
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3)
+        m.command(Motion(.5, .5), 0.05)
+        m.set_edges(True, False)
+        self.assertLess(m.output.left, 0)
+        m.set_edges(False, True)                        # backed onto a rear edge
+        self.assertEqual(m.output, STOP)
+
+    def test_emergency_stop_cancels_the_reflex(self):
+        m = self.make(acceleration=100, edge_reflex_seconds=0.3)
+        m.command(Motion(.5, .5), 0.05)
+        m.set_edges(True, False)
+        m.emergency_stop()
+        self.assertEqual(m.output, STOP)
+

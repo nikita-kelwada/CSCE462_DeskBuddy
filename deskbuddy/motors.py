@@ -111,23 +111,62 @@ class MotorController:
         # Directional cliff interlock (cliff_mode='directional'), as in diagnostics.py:
         # a front edge forbids any wheel turning forward, a back edge any wheel turning backward.
         self.front_edge = self.back_edge = False
+        # After a cliff sensor clears, keep blocking that direction for edge_hold_seconds: at the
+        # lip a sensor can flicker edge/table and let the robot creep forward again (2026-12-01).
+        self.front_hold_until = self.back_hold_until = -math.inf
+        # Edge reflex (edge_reflex_seconds): the cliff interrupt itself reverses off the edge instead
+        # of only braking and waiting ~0.1 s for the follower's next update (it nearly fell, 2026-12-01).
+        self.reflex_motion, self.reflex_until = STOP, -math.inf
         self.driver.write(STOP)
 
     def blocked(self, motion):
-        return ((self.front_edge and (motion.left > 0 or motion.right > 0)) or
-                (self.back_edge and (motion.left < 0 or motion.right < 0)))
+        now = time.monotonic()                   # the edge hold always runs on the real clock
+        front = self.front_edge or now < self.front_hold_until
+        back = self.back_edge or now < self.back_hold_until
+        return ((front and (motion.left > 0 or motion.right > 0)) or
+                (back and (motion.left < 0 or motion.right < 0)))
 
     def set_edges(self, front, back):
         """Called by the safety worker / GPIO edge callback. Brakes at once if now unsafe."""
         with self.lock:
+            now = time.monotonic()
+            hold = self.config.edge_hold_seconds
+            if hold > 0 and self.front_edge and not front:
+                self.front_hold_until = now + hold
+            if hold > 0 and self.back_edge and not back:
+                self.back_hold_until = now + hold
+            new_front = front and not back and not self.front_edge
+            new_back = back and not front and not self.back_edge
+            out = self.output
             self.front_edge, self.back_edge = bool(front), bool(back)
+            reflex, power = self.config.edge_reflex_seconds, self.config.edge_reflex_power
+            if reflex > 0 and not self.inhibited:
+                if now < self.reflex_until:
+                    pass                                                   # one reflex at a time: never bounce
+                elif new_front and (out.left > 0 or out.right > 0):          # was driving into it
+                    self.reflex_motion, self.reflex_until = Motion(-power, -power), now + reflex
+                elif new_back and (out.left < 0 or out.right < 0):         # was backing into it
+                    self.reflex_motion, self.reflex_until = Motion(power, power), now + reflex
+                if now < self.reflex_until and not self.blocked(self.reflex_motion):
+                    self._write(self.reflex_motion)
+                    return
             if self.blocked(self.output):
+                self.reflex_until = -math.inf
                 self.output = STOP
                 self.driver.write(STOP)
+
+    def _write(self, output):
+        try:
+            self.driver.write(output)
+            self.output = output
+        except BaseException:
+            self.emergency_stop()
+            raise
 
     def emergency_stop(self):
         with self.lock:
             self.inhibited = True
+            self.reflex_until = -math.inf
             self.output = STOP
             self.driver.write(STOP)
 
@@ -144,22 +183,31 @@ class MotorController:
                 raise ValueError('Invalid motor command')
             dt = min(max(0, now - self.last_update), 0.1)
             self.last_update = self.last_command = now
-            if self.inhibited or motion == STOP or self.blocked(motion):
-                output = STOP
+            decel = self.config.deceleration
+            mono = time.monotonic()
+            near_front = self.front_edge or mono < self.front_hold_until
+            near_back = self.back_edge or mono < self.back_hold_until
+            escaping = ((near_front and motion.left < 0 and motion.right < 0) or
+                        (near_back and motion.left > 0 and motion.right > 0))
+            if not self.inhibited and mono < self.reflex_until and not self.blocked(self.reflex_motion):
+                self._write(self.reflex_motion)  # edge reflex still running: nothing overrides it
+                return
+            if self.inhibited or self.blocked(motion) or (motion == STOP and not decel):
+                output = STOP                    # safety stops (and stops without a decel ramp) are instant
+            elif escaping:
+                output = motion                  # moving away from an edge: full asked power at once, no ramp
             else:
-                step = self.config.acceleration * dt
+                up, down = self.config.acceleration * dt, (decel or math.inf) * dt
                 def ramp(old, target):
-                    # Pass through zero before changing direction.
                     if old * target < 0:
-                        return 0.0
-                    return old + max(-step, min(step, target - old))
+                        target = 0.0             # slow to zero before changing direction
+                    if abs(target) < abs(old):   # slowing down (or stopping): deceleration rate
+                        return old + max(-down, min(down, target - old))
+                    return old + max(-up, min(up, target - old))
                 output = Motion(ramp(self.output.left, motion.left), ramp(self.output.right, motion.right))
-            try:
-                self.driver.write(output)
-                self.output = output
-            except BaseException:
-                self.emergency_stop()
-                raise
+                if abs(output.left) < 1e-6 and abs(output.right) < 1e-6:
+                    output = STOP
+            self._write(output)
 
     def watchdog(self, now):
         with self.lock:
