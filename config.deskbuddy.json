@@ -36,7 +36,11 @@
 
   "camera_backend": "picamera2",
   "vision_backend": "person",
-  "phone_score": 0.25,
+  "phone_backend": "emrecan",
+  "phone_model": "assets/models/phone_usage_emrecan.onnx",
+  "phone_score": 0.45,
+  "phone_timeout": 8,
+  "phone_miss_grace_seconds": 6,
   "phone_grace_seconds": 8,
   "phone_cooldown_seconds": 60,
   "camera_width": 640,

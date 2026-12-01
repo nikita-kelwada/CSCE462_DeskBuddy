@@ -1,0 +1,3 @@
+# Optional isolated training environment; not required by the robot app.
+ultralytics==8.4.224
+onnx==1.23.2

@@ -50,12 +50,12 @@ def main():
             frame = still.copy() if args.image else camera.frame()
             if frame is None:
                 raise RuntimeError('Camera frame unavailable')
-            hit = detector.detect(frame)
+            hit = detector.detect(frame, timestamp=started)
             if hit:
                 x, y, w, h, kind = hit
                 person = Person(True, 2*(x+w/2)/frame.shape[1]-1, started, True,
                                 detector.face_seen, w/frame.shape[1], kind, True,
-                                detector.phone_visible, detector.phone_confidence)
+                                detector.phone_visible, detector.phone_confidence, detector.phone_timestamp)
                 cv2.rectangle(frame, (x,y), (x+w,y+h), (0,255,0), 2)
             else:
                 person = Person(timestamp=started, valid=True)
@@ -76,6 +76,7 @@ def main():
         if args.output and frame is not None and not cv2.imwrite(args.output,frame):
             raise RuntimeError('Could not save --output')
     finally:
+        detector.close()
         if camera:
             camera.close()
         if args.window:

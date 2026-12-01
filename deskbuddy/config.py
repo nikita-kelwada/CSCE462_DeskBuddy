@@ -36,6 +36,9 @@ class Config:
     attention_grace_seconds: float = 15
     attention_nudge_seconds: float = 60
     phone_score: float = 0.55
+    phone_backend: str = 'nanodet'  # robot profile selects emrecan; old profiles remain compatible
+    phone_model: str = 'assets/models/phone_usage_emrecan.onnx'
+    phone_timeout: float = 8  # maximum age of a separately processed phone observation
     phone_grace_seconds: float = 8
     phone_miss_grace_seconds: float = 1.5
     phone_followup_seconds: float = 15
@@ -146,7 +149,7 @@ class Config:
                 or not math.isfinite(self.audio_volume) or not 0 <= self.audio_volume <= 1):
             raise ValueError('audio_volume must be in [0, 1]')
         positive = ('control_hz', 'safety_hz', 'sensor_hz', 'camera_hz', 'sensor_timeout',
-                    'camera_timeout', 'command_timeout', 'safe_settle', 'acceleration',
+                    'camera_timeout', 'phone_timeout', 'command_timeout', 'safe_settle', 'acceleration',
                     'focus_seconds', 'break_seconds', 'greeting_seconds',
                     'celebration_seconds', 'sleep_seconds', 'attention_grace_seconds',
                     'attention_nudge_seconds', 'auto_turn_seconds', 'auto_turn_cooldown',
@@ -207,11 +210,14 @@ class Config:
         if self.ultrasonic_min_interval < 0.06:
             raise ValueError('Allow at least 60 ms between ultrasonic triggers')
         choices = {'cliff_mode': ('latch', 'directional'), 'audio_backend': ('pygame', 'cat'),
-                   'vision_backend': ('hog', 'yunet', 'person'), 'tap_backend': ('gpio', 'mpu6050')}
+                   'vision_backend': ('hog', 'yunet', 'person'), 'tap_backend': ('gpio', 'mpu6050'),
+                   'phone_backend': ('nanodet', 'emrecan')}
         for name, allowed in choices.items():
             if getattr(self, name) not in allowed:
                 raise ValueError(f'{name} must be one of {allowed}')
-        for name in ('audio_device', 'yunet_model', 'person_model'):
+        if self.phone_backend == 'emrecan' and self.vision_backend != 'person':
+            raise ValueError('Emrecan phone detection requires vision_backend="person"')
+        for name in ('audio_device', 'yunet_model', 'person_model', 'phone_model'):
             if not isinstance(getattr(self, name), str):
                 raise ValueError(f'{name} must be a string')
         for name in ('auto_rearm', 'camera_rotate_180', 'turn_invert', 'celebrate_wiggle', 'follow_enabled'):

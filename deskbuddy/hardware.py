@@ -348,12 +348,19 @@ class NanoDetPerson:
             self.anchors.append(np.column_stack((xv.ravel() + 0.5 * (s - 1), yv.ravel() + 0.5 * (s - 1))))
 
     def detect(self, frame):
+        """Accept an OpenCV BGR frame; NanoDet's reference input is normalized RGB."""
         cv2, np = self.cv2, self.np
         h, w = frame.shape[:2]
-        scale = self.SIZE / max(h, w)                # letterbox: keep the aspect ratio, pad bottom/right
-        nh, nw = int(round(h * scale)), int(round(w * scale))
+        # Match OpenCV Zoo's demo: RGB conversion BEFORE channel normalization,
+        # aspect-preserving resize, and centered black letterboxing.
+        if h >= w:
+            nh, nw = self.SIZE, max(1, int(self.SIZE * w / h))
+        else:
+            nh, nw = max(1, int(self.SIZE * h / w)), self.SIZE
+        top, left = (self.SIZE-nh)//2, (self.SIZE-nw)//2
         canvas = np.zeros((self.SIZE, self.SIZE, 3), np.float32)
-        canvas[:nh, :nw] = cv2.resize(frame, (nw, nh))
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        canvas[top:top+nh, left:left+nw] = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA)
         self.net.setInput(cv2.dnn.blobFromImage((canvas - self.mean) / self.std))
         outs = self.net.forward(self.net.getUnconnectedOutLayersNames())
         found_by_class = {}
@@ -380,8 +387,10 @@ class NanoDetPerson:
             if boxes:
                 for i in np.array(cv2.dnn.NMSBoxes(boxes, scores, threshold, 0.6)).ravel():
                     x, y, bw, bh = boxes[i]
-                    x2, y2 = min(w, (x+bw)/scale), min(h, (y+bh)/scale)
-                    x, y = max(0, x/scale), max(0, y/scale)
+                    # Undo the padding before returning camera coordinates. Width
+                    # and height ratios differ slightly when resizing rounds down.
+                    x2, y2 = min(w, (x+bw-left)*w/nw), min(h, (y+bh-top)*h/nh)
+                    x, y = max(0, (x-left)*w/nw), max(0, (y-top)*h/nh)
                     if x2 > x and y2 > y:
                         found.append((int(x), int(y), int(x2-x), int(y2-y), float(scores[i])))
             found_by_class[class_id] = sorted(found, key=lambda b: b[2]*b[3], reverse=True)
@@ -405,7 +414,7 @@ class PersonDetector:
     """vision_backend 'person': NanoDet whole-body person first, YuNet face (half resolution, cheap)
     only when no body is found, e.g. right up close with the body cut off. No Haar.
     vision_backend 'yunet': YuNet face DNN first, then Haar side-face and upper-body (diagnostics.py)."""
-    def __init__(self, config):
+    def __init__(self, config, *, async_phone=False):
         import cv2
         self.cv2 = cv2
         cv2.setNumThreads(2)                    # leave cores free for motor PWM / sensor threads
@@ -414,6 +423,11 @@ class PersonDetector:
         self.phone_zoomed = False
         self.yunet = None
         self.person = None
+        self.phone_backend = config.phone_backend
+        self.phone_timeout = config.phone_timeout
+        self.phone_detector = self.phone_worker = None
+        self.phone_timestamp = None
+        self.phone_error = None
         self.phone_visible, self.phone_confidence = None, 0.0
         self.face_seen = False                  # 'person' backend: a face was found in the last frame
         if config.vision_backend == 'person':
@@ -423,6 +437,13 @@ class PersonDetector:
                 raise RuntimeError(f'Person model {path} not found')
             self.person = NanoDetPerson(path, config.person_score)
             self.person.phone_threshold = config.phone_score
+            if config.phone_backend == 'emrecan':
+                from .phone_detector import EmrecanPhoneDetector, PhoneInferenceWorker
+                phone_path = Path(config.phone_model)
+                phone_path = phone_path if phone_path.is_absolute() else ROOT / phone_path
+                if not phone_path.is_file():
+                    raise RuntimeError(f'Emrecan phone model {phone_path} not found; run scripts/setup_phone_model.py')
+                self.phone_detector = EmrecanPhoneDetector(phone_path, config.phone_score)
         model = Path(config.yunet_model)
         model = model if model.is_absolute() else ROOT / model
         if model.is_file() and hasattr(cv2, 'FaceDetectorYN'):
@@ -438,6 +459,8 @@ class PersonDetector:
             if self.yunet is None:
                 log.warning('YuNet unavailable: person detector only (no close-up face fallback)')
             self.face = self.profile = self.upper = None
+            if self.phone_detector is not None and async_phone:
+                self.phone_worker = PhoneInferenceWorker(self.phone_detector)
             return
         self.face = self._load('haarcascade_frontalface_default.xml')
         self.profile = self._load('haarcascade_profileface.xml')
@@ -476,7 +499,13 @@ class PersonDetector:
         if self.person is None:
             return {'available': False, 'message': 'Phone detection needs the person vision backend.'}
         people, phones = self.person.people, self.person.phones
-        if not people:
+        backend = getattr(self, 'phone_backend', 'nanodet')
+        error = getattr(self, 'phone_error', None)
+        if error:
+            message = f'Emrecan phone detector unavailable: {error}'
+        elif backend == 'emrecan' and self.phone_visible is None and len(people) == 1:
+            message = 'Waiting for a fresh Emrecan phone observation during stationary focus.'
+        elif not people:
             message = 'No body detected; a face alone cannot associate a phone with you.'
         elif len(people) > 1:
             message = 'Multiple people detected; phone association is ambiguous.'
@@ -486,9 +515,41 @@ class PersonDetector:
             message = 'Phone detected outside the person area; it is not associated with you.'
         else:
             message = 'Phone detected near the person.'
-        return {'available': True, 'message': message, 'people': len(people), 'phones': len(phones),
+        return {'available': not bool(error), 'message': message, 'people': len(people), 'phones': len(phones),
                 'peak_score': self.person.phone_peak_score, 'threshold': self.person.phone_threshold,
-                'associated': self.phone_visible, 'closeup': getattr(self, 'phone_zoomed', False)}
+                'associated': self.phone_visible, 'closeup': getattr(self, 'phone_zoomed', False),
+                'backend': backend, 'model': 'Emrecan YOLO11m phone_usage' if backend == 'emrecan' else 'NanoDet-Plus',
+                'observation_timestamp': getattr(self, 'phone_timestamp', None)}
+
+    def _scan_emrecan(self, frame, people, timestamp):
+        self.person.phones, self.person.phone_peak_score = [], 0.
+        self.phone_timestamp = 0.  # no completed inference; never substitute the newer person-frame time
+        self.phone_error = None
+        if not self.phone_scan or len(people) != 1:
+            if self.phone_worker is not None:
+                self.phone_worker.clear()
+            return
+        if self.phone_worker is None:
+            try:
+                phones, peak = self.phone_detector.detect(frame)
+                result = (timestamp, people, phones, peak, None)
+            except Exception as exc:
+                result = (timestamp, people, [], 0., str(exc))
+        else:
+            self.phone_worker.submit(frame, people, timestamp)
+            result = self.phone_worker.snapshot()
+        if result is None:
+            return
+        observed, source_people, phones, peak, error = result
+        self.phone_error = error
+        if error or not 0 <= time.monotonic()-observed <= self.phone_timeout:
+            return
+        self.phone_timestamp = observed
+        self.person.phones, self.person.phone_peak_score = phones, peak
+        self.phone_visible, self.phone_confidence = self.associate_phone(source_people, phones)
+
+    def close(self):
+        return self.phone_worker.close() if self.phone_worker is not None else True
 
     def _scan_phone_closeup(self, frame, people):
         """One extra inference on the person area, with the original score threshold."""
@@ -508,11 +569,12 @@ class PersonDetector:
         self.person.phone_peak_score = max(self.person.phone_peak_score, peak)
         self.phone_visible, self.phone_confidence = self.associate_phone(people, self.person.phones)
 
-    def detect(self, frame):
+    def detect(self, frame, *, timestamp=None):
         """(x, y, w, h, kind) of the biggest person, kind in person/face/side/body; or None."""
         cv2 = self.cv2
         self.phone_visible, self.phone_confidence = None, 0.0
         self.phone_zoomed = False
+        self.phone_timestamp = None
         if self.person is not None:
             face = None
             if self.yunet is not None:
@@ -526,8 +588,11 @@ class PersonDetector:
                     face = int(x), int(y), int(fw), int(fh), 'face'
             self.face_seen = face is not None
             people = self.person.detect(frame)
-            self.phone_visible, self.phone_confidence = self.associate_phone(people, self.person.phones)
-            self._scan_phone_closeup(frame, people)
+            if getattr(self, 'phone_backend', 'nanodet') == 'emrecan':
+                self._scan_emrecan(frame, people, time.monotonic() if timestamp is None else timestamp)
+            else:
+                self.phone_visible, self.phone_confidence = self.associate_phone(people, self.person.phones)
+                self._scan_phone_closeup(frame, people)
             if people:
                 return (*people[0][:4], 'person')
             return face
@@ -619,9 +684,10 @@ class YuNetTracker:
     def _run(self):
         while not self.stop_event.is_set():
             camera = None
+            detector = None
             try:
                 camera = PiCamera(self.config)
-                detector, tracker = PersonDetector(self.config), Tracker()
+                detector, tracker = PersonDetector(self.config, async_phone=True), Tracker()
                 log.info('Vision running (%s)', 'NanoDet person' + (' + YuNet face' if detector.yunet else '')
                          if detector.person else 'YuNet' if detector.yunet else 'Haar')
                 while not self.stop_event.is_set():
@@ -631,7 +697,7 @@ class YuNetTracker:
                         raise RuntimeError('Camera frame read failed')
                     detector.retry = not self.moving
                     detector.phone_scan = self.phone_scan and not self.moving
-                    raw = detector.detect(frame)
+                    raw = detector.detect(frame, timestamp=started)
                     hit = tracker.update(raw)
                     width = frame.shape[1]
                     face =detector.face_seen if detector.person is not None else (raw is not None and raw[4] == 'face')
@@ -640,7 +706,8 @@ class YuNetTracker:
                         person = Person(True, max(-1.0, min(1.0, 2 * (x + w / 2) / width - 1)), started, True,
                                         face, w / width, kind, raw is not None,
                                         detector.phone_visible if raw is not None else None,
-                                        detector.phone_confidence if raw is not None else 0.0)
+                                        detector.phone_confidence if raw is not None else 0.0,
+                                        detector.phone_timestamp if raw is not None else None)
                     else:
                         person = Person(False, 0.0, started, True, face)
                     with self.lock:
@@ -654,6 +721,8 @@ class YuNetTracker:
                     self.phone_debug = {'available': False, 'message': 'Camera or detector unavailable; waiting to recover.'}
                 self.stop_event.wait(2)
             finally:
+                if detector is not None:
+                    detector.close()
                 if camera is not None:
                     try:
                         camera.close()

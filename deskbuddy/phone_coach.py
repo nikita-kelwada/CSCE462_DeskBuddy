@@ -89,6 +89,7 @@ class PhoneCoach:
                 and 0 <= now-person.timestamp <= self.config.camera_timeout)
 
     def update(self, person, *, focusing, paused, now, last_motion=-math.inf, blocked=False):
+        observed = person.timestamp if person.phone_timestamp is None else person.phone_timestamp
         self.return_requested = False
         self.focusing, self.paused = focusing, paused
         if not self.enabled:
@@ -103,7 +104,10 @@ class PhoneCoach:
             status, message = 'blocked', 'Safety is not ready; phone check-ins are suspended.'
         elif not self.fresh_target(person, now):
             status, message = 'unknown', 'No fresh person detection; phone assessment is suspended.'
-        elif now-last_motion < self.SETTLE_SECONDS or person.timestamp < last_motion+self.SETTLE_SECONDS:
+        elif (not math.isfinite(observed) or not 0 <= now-observed <=
+              (self.config.camera_timeout if person.phone_timestamp is None else self.config.phone_timeout)):
+            status, message = 'unknown', 'Waiting for a fresh phone observation.'
+        elif now-last_motion < self.SETTLE_SECONDS or observed < last_motion+self.SETTLE_SECONDS:
             status, message = 'settling', 'Waiting for a clear frame after movement.'
         elif person.phone_visible is None:
             status, message = 'unknown', 'Phone assessment needs one visible upper body and the person detector.'
@@ -117,14 +121,14 @@ class PhoneCoach:
         if status in ('off', 'standby', 'paused', 'snoozed', 'blocked'):
             self.reset_episode()
             self.ack_until = 0.0
-            self.last_frame = person.timestamp
+            self.last_frame = observed
             return None
-        new_frame = self.last_frame is None or person.timestamp > self.last_frame
+        new_frame = self.last_frame is None or observed > self.last_frame
         if not new_frame:
             if status == 'possible_phone':
                 self._waiting_status(now)
             return None
-        self.last_frame = person.timestamp
+        self.last_frame = observed
         if status != 'possible_phone':
             # Small objects disappear for a frame when hands move or cover them.
             # Keep recent evidence briefly, but never count these frames as hits.
@@ -139,10 +143,10 @@ class PhoneCoach:
             else:
                 self.clear_evidence()
             if status == 'clear':
-                if self.last_clear is None or person.timestamp-self.last_clear > self.config.phone_miss_grace_seconds:
-                    self.clear_since = person.timestamp
-                self.last_clear = person.timestamp
-                if person.timestamp-self.clear_since >= self.config.phone_clear_seconds:
+                if self.last_clear is None or observed-self.last_clear > self.config.phone_miss_grace_seconds:
+                    self.clear_since = observed
+                self.last_clear = observed
+                if observed-self.clear_since >= self.config.phone_clear_seconds:
                     had_episode = self.phase != 'watching' or self.episode_approached
                     self.reset_episode()
                     self.return_requested = had_episode
@@ -152,12 +156,12 @@ class PhoneCoach:
                 self.clear_since = self.last_clear = None
             return None
         self.clear_since = self.last_clear = None
-        if self.last_phone is None or person.timestamp-self.last_phone > self.config.phone_miss_grace_seconds:
-            self.first_phone, self.frames = person.timestamp, 0
-        self.last_phone = person.timestamp
+        if self.last_phone is None or observed-self.last_phone > self.config.phone_miss_grace_seconds:
+            self.first_phone, self.frames = observed, 0
+        self.last_phone = observed
         self.frames += 1
         self._waiting_status(now)
-        ready = (person.timestamp-self.first_phone >= self.config.phone_grace_seconds
+        ready = (observed-self.first_phone >= self.config.phone_grace_seconds
                  and self.frames >= self.config.phone_min_frames)
         if not ready or now < self.ack_until:
             return None

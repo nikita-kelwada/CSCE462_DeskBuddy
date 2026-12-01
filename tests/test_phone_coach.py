@@ -314,6 +314,58 @@ class PhoneIntegrationTests(unittest.TestCase):
 
 
 class PhoneDetectionTests(unittest.TestCase):
+    def test_nanodet_input_matches_reference_rgb_and_centered_padding(self):
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest('Install requirements-vision.txt')
+        from deskbuddy.paths import MODELS
+        detector = NanoDetPerson(MODELS/'person_detection_nanodet_2022nov.onnx')
+        detector.net = Mock()
+        outputs = []
+        for anchors in detector.anchors:
+            outputs.extend((np.zeros((1,len(anchors),80),np.float32),
+                            np.zeros((1,len(anchors),32),np.float32)))
+        detector.net.forward.return_value = outputs
+        frame = np.full((2,4,3), [10,40,200], np.uint8)  # deliberately different B/G/R
+        original = frame.copy()
+        detector.detect(frame)
+        blob = detector.net.setInput.call_args.args[0]
+        self.assertEqual(blob.shape, (1,3,416,416))
+        # The reference centers a 416x208 image at row 104 and normalizes R/G/B.
+        np.testing.assert_allclose(blob[0,:,104,0],
+                                   [(200-103.53)/57.375, (40-116.28)/57.12, (10-123.675)/58.395],
+                                   rtol=1e-6)
+        padding = -np.array([103.53,116.28,123.675])/np.array([57.375,57.12,58.395])
+        np.testing.assert_allclose(blob[0,:,103,0], padding, rtol=1e-6)
+        np.testing.assert_allclose(blob[0,:,312,0], padding, rtol=1e-6)
+        np.testing.assert_array_equal(frame, original)  # face detector/preview still receive BGR
+
+    def test_nanodet_boxes_unletterbox_to_landscape_and_portrait_coordinates(self):
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest('Install requirements-vision.txt')
+        from deskbuddy.paths import MODELS
+        detector = NanoDetPerson(MODELS/'person_detection_nanodet_2022nov.onnx')
+        outputs = []
+        for anchors in detector.anchors:
+            outputs.extend((np.zeros((1,len(anchors),80),np.float32),
+                            np.zeros((1,len(anchors),32),np.float32)))
+        # Stride 8, row 20, column 30: center (243.5,163.5). Uniform regression
+        # logits give 28px per side, i.e. model box (215.5,135.5,271.5,191.5).
+        outputs[0][0,20*52+30,67] = .9
+        detector.net = Mock()
+        detector.net.forward.return_value = outputs
+        for shape, expected in (((360,640,3),(331,68,86,86)),
+                                ((640,360,3),(191,208,86,86))):
+            with self.subTest(shape=shape):
+                detector.detect(np.zeros(shape,np.uint8))
+                self.assertEqual(len(detector.phones), 1)
+                self.assertEqual(detector.phones[0][:4], expected)
+
     def test_closeup_maps_phone_coordinates_and_preserves_person_results(self):
         try:
             import numpy as np

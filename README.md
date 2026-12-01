@@ -124,9 +124,30 @@ How the follower moves (`deskbuddy/follow.py`):
 
 ## Vision
 
+NanoDet receives RGB pixels with centered letterboxing, following the
+[OpenCV Zoo reference demo](https://github.com/opencv/opencv_zoo/blob/main/models/object_detection_nanodet/demo.py).
+Camera frames remain BGR for OpenCV face detection and previews; conversion happens only at
+the NanoDet input. Returned boxes remove the padding and map back to the original image.
+
 Person detection uses **NanoDet-Plus** (OpenCV Zoo, whole-body, works with the face out of view)
 with **YuNet** faces at half resolution as a close-up fallback and for the presence reminder
 (`"vision_backend": "person"`). About 2 frames/s on a warm Pi 4.
+
+The robot profile uses **Emrecan's YOLO11m `phone_usage` model** for phone reminders
+(`"phone_backend": "emrecan"`, confidence 0.45). Its exported ONNX weights and
+source/hash manifest are in `assets/models/phone_usage_emrecan.*`. Inference runs
+locally through OpenCV in a separate worker, only for stationary focus checks;
+person tracking continues independently. Enable **Settings → Phone-use reminders**
+as before. The first cue is still a hiss, with the existing follow-up/acknowledgement
+behavior. The status panel names the active model.
+
+The ONNX file must accompany the code when copying to the Pi. To recreate it on
+a development machine, install `requirements-phone-training.txt` in an isolated
+environment and run `python scripts/setup_phone_model.py`, then copy the resulting
+ONNX and JSON files to the same `assets/models/` directory on the Pi. PyTorch and
+Ultralytics are needed only for export; the deployed app uses `requirements-vision.txt`.
+There are no model downloads at app startup. The installer pins and verifies the
+[upstream Emrecan checkpoint](https://github.com/emrecanguldogan/Phone_Usage_Detection).
 
 The camera on this robot is **mounted upside down**: `config.deskbuddy.json` sets
 `"camera_rotate_180": true`. With the image rotated, the measured turn direction is
@@ -152,7 +173,7 @@ with body and phone boxes to `/tmp/phone_detection_check.jpg`. An already orient
 also be checked with `--image /path/to/frame.jpg`. A phone box without a body box is reported
 separately from the model finding no phone; it cannot yet be associated with the user.
 
-Stationary focus checks use one extra close-up inference around a single person's body if the
+Legacy profiles using `"phone_backend": "nanodet"` use one extra close-up inference around a single person's body if the
 full-frame pass has not found an associated phone. The crop gives smaller phones more pixels
 at the same model input size and uses the existing score threshold. It preserves the full-frame
 person target and is skipped while moving, when people are ambiguous, and when the crop would
@@ -163,6 +184,13 @@ phone angles or cases. Compare the same image locally with and without the extra
 python3 scripts/check_phone_detection.py --image photo.jpg --baseline --output /tmp/phone-baseline.jpg
 python3 scripts/check_phone_detection.py --image photo.jpg --output /tmp/phone-closeup.jpg
 ```
+
+The NanoDet close-up comparison does not apply to Emrecan. Emrecan observations
+carry their own capture times: reused results do not count as new phone sightings,
+and results older than `phone_timeout` (8 s) are unknown. The profile allows gaps
+of up to 6 s between phone observations to accommodate the larger model while
+requiring four distinct positives spanning at least 8 s. Actual Pi throughput
+has not been measured; slow inference can increase time to the first reminder.
 
 ## Logs and tuning
 

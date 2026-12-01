@@ -21,7 +21,7 @@ def main(argv=None):
     parser.add_argument('--image', help='Use an existing, already oriented camera image')
     parser.add_argument('--frames', type=int, default=6)
     parser.add_argument('--output', default='/tmp/phone_detection_check.jpg')
-    parser.add_argument('--baseline', action='store_true', help='Disable the closer phone pass for comparison')
+    parser.add_argument('--baseline', action='store_true', help='Disable the NanoDet close-up pass (NanoDet only)')
     args = parser.parse_args(argv)
     if args.frames < 1:
         parser.error('--frames must be positive')
@@ -30,7 +30,7 @@ def main(argv=None):
         parser.error('Phone detection requires vision_backend="person" in the selected configuration')
     import cv2
     detector = PersonDetector(config)
-    detector.phone_scan = not args.baseline
+    detector.phone_scan = config.phone_backend == 'emrecan' or not args.baseline
     camera = None
     try:
         image = cv2.imread(args.image) if args.image else None
@@ -49,7 +49,8 @@ def main(argv=None):
             info = detector.phone_diagnostics()
             print(f'frame {i+1}: people={info["people"]} phones={info["phones"]} '
                   f'best_phone_score={info["peak_score"]:.3f} threshold={info["threshold"]:.3f} '
-                  f'associated={info["associated"]} closeup={info["closeup"]}: {info["message"]}')
+                  f'associated={info["associated"]} closeup={info["closeup"]} '
+                  f'model={info["model"]}: {info["message"]}')
             for boxes, name, color in ((detector.person.people, 'person', (70, 210, 100)),
                                        (detector.person.phones, 'phone', (0, 220, 255))):
                 for x, y, w, h, score in boxes:
@@ -66,6 +67,7 @@ def main(argv=None):
         print(f'Saved highest-scoring frame to {args.output}. No motors were initialized.')
         return 0
     finally:
+        detector.close()
         if camera is not None:
             camera.close()
 

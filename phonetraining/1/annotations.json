@@ -1,0 +1,86 @@
+{
+  "format": "normalized_xyxy_on_exif_oriented_image",
+  "class_id": 67,
+  "class_name": "cell phone",
+  "annotation_method": "Visually reviewed phone bounding boxes; hand-occluded extents are approximate.",
+  "evaluation_note": "All seven images are training data. No independent validation or negative images are available.",
+  "images": [
+    {
+      "file": "IMG_0187.JPG",
+      "boxes": [
+        [
+          0.14916667,
+          0.40777778,
+          0.25333333,
+          0.57666667
+        ]
+      ]
+    },
+    {
+      "file": "IMG_0188.JPG",
+      "boxes": [
+        [
+          0.0,
+          0.38888889,
+          0.235,
+          0.83
+        ]
+      ]
+    },
+    {
+      "file": "IMG_0189.JPG",
+      "boxes": [
+        [
+          0.22083333,
+          0.27777778,
+          0.34666667,
+          0.47
+        ]
+      ]
+    },
+    {
+      "file": "IMG_0190.JPG",
+      "boxes": [
+        [
+          0.26333333,
+          0.5575,
+          0.41333333,
+          0.77083333
+        ]
+      ]
+    },
+    {
+      "file": "IMG_0191.JPG",
+      "boxes": [
+        [
+          0.29833333,
+          0.34666667,
+          0.3725,
+          0.49888889
+        ]
+      ]
+    },
+    {
+      "file": "IMG_0192.JPG",
+      "boxes": [
+        [
+          0.32916667,
+          0.42222222,
+          0.42583333,
+          0.59222222
+        ]
+      ]
+    },
+    {
+      "file": "IMG_0193.JPG",
+      "boxes": [
+        [
+          0.38,
+          0.48222222,
+          0.45,
+          0.63777778
+        ]
+      ]
+    }
+  ]
+}

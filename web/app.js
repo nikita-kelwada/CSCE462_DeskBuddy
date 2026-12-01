@@ -87,7 +87,7 @@ function accept(next){
   else if(phone.followup_remaining>0)$('phone-message').textContent+=` Follow-up in ${Math.ceil(phone.followup_remaining)}s if detection continues.`;
   if(liveCamera&&r.phone_detection){
     const detection=r.phone_detection;
-    const scores=detection.available?` People: ${detection.people}; phones: ${detection.phones}; best phone score: ${Math.round(detection.peak_score*100)}% (threshold ${Math.round(detection.threshold*100)}%).${detection.closeup?' Close-up scan used.':''}`:'';
+    const scores=detection.available?` ${detection.model||'Phone detector'}. People: ${detection.people}; phones: ${detection.phones}; best phone score: ${Math.round(detection.peak_score*100)}% (threshold ${Math.round(detection.threshold*100)}%).${detection.closeup?' Close-up scan used.':''}`:'';
     $('phone-message').textContent+=` ${detection.message}${scores}`;
   }
   $('phone-observed').textContent=`${Math.floor(Math.min(phone.observed_seconds,phone.grace_seconds))}s / ${phone.grace_seconds}s`;

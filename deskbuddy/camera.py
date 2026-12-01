@@ -20,6 +20,7 @@ class Person:
     fresh: bool = True  # False = the tracker is only holding a recent box (no detection in this frame)
     phone_visible: bool | None = None  # None = unavailable/ambiguous; not proof of attention
     phone_confidence: float = 0.0
+    phone_timestamp: float | None = None  # source frame time; None = synchronous legacy/mock result
 
 
 class MockCamera:

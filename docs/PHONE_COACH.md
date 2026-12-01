@@ -10,10 +10,11 @@ proof of attention. No claim of measured recognition accuracy is made.
 - **Settings → Phone-use reminders** enables the feature; default is off.
   It runs only during an unpaused Focus phase. Breaks, idle, sleep and pause
   suspend it and clear pending motion/evidence.
-- The current Pi profile uses `vision_backend: "person"`. NanoDet supplies
-  COCO class 0 (person) and class 67 (cell phone); a stationary focus check can
-  use one additional person-area crop to look for a missed phone. No new model, service
-  or subscription is required. The legacy HOG/YuNet-only backend does not assess
+- The current Pi profile uses `vision_backend: "person"` and `phone_backend: "emrecan"`.
+  NanoDet supplies people; Emrecan's YOLO11m supplies the single `phone_usage` class.
+  Phone inference uses local ONNX weights and its own worker, leaving person tracking
+  independent. Legacy `phone_backend: "nanodet"` retains COCO class 67 and the optional
+  person-area crop. No external inference service is used. The HOG/YuNet-only backend does not assess
   phone presence and reports unknown.
 - Assessment needs exactly one fresh body detection of sufficient apparent size.
   A phone's center must fall inside the person's box, expanded 15% horizontally,
@@ -22,16 +23,20 @@ proof of attention. No claim of measured recognition accuracy is made.
   unknown and no reminder. The largest visible person is used for steering;
   phone coaching parks when phone assessment is ambiguous.
 - At the default threshold, phone confidence must exceed **0.55**, with at least
-  **four distinct positive camera frames spanning 8 seconds**. The robot profile
-  uses threshold 0.25. Off-center detections count, and brief gaps of up to 1.5 s
+  **four distinct positive phone observations spanning 8 seconds**. The robot profile
+  uses threshold 0.45. Off-center detections count, and brief gaps of up to 6 s in
+  the Emrecan profile (1.5 s in legacy defaults)
   preserve evidence without counting as positive frames. Control-loop ticks
   cannot count the same camera frame repeatedly. Assessment waits 0.8 seconds
   after motor output; movement and unknown frames cannot establish phone absence.
-- **The robot profile (`config.deskbuddy.json`) uses `phone_score` 0.25 and
-  `phone_grace_seconds` 8.** Measured on the robot 2026-11-29 with the camera at
+- **The robot profile (`config.deskbuddy.json`) now uses Emrecan, `phone_score` 0.45 and
+  `phone_grace_seconds` 8.** Older NanoDet measurements on the robot 2026-11-29, with the camera at
   table height: a phone held up at chest height scored 0.20-0.44 (never 0.55);
   with no phone in view the score never exceeded 0.12. At 0.25 the longest
   unbroken run was 9.4 s, so 12 s never triggered. `--demo` overrides the grace to 3 s.
+  These older scores do not calibrate Emrecan. Its separate observations expire
+  after `phone_timeout` (8 s); cached results count once. Four distinct positives
+  and actual inference latency may make the first cue take longer than 8 seconds.
 - The first qualifying detection sends a notice and `phone_reminder` hiss while
   staying parked. If positive detection continues, a second reminder is eligible
   **15 seconds later**. After that follow-up, reminders are quiet for **60 seconds**;
@@ -68,7 +73,7 @@ Implementation: `deskbuddy/hardware.py` (classes/association),
 `camera.py` (observations), `phone_coach.py` (decisions/movement), `main.py`
 (timer/safety/audio integration), `web_app.py` and `web/` (controls/persistence).
 Tunables in `deskbuddy/config.py` may be overridden in the robot JSON:
-`phone_score`, `phone_grace_seconds`, `phone_min_frames`,
+`phone_backend`, `phone_model`, `phone_timeout`, `phone_score`, `phone_grace_seconds`, `phone_min_frames`,
 `phone_miss_grace_seconds`, `phone_followup_seconds`, `phone_clear_seconds`,
 `phone_ack_seconds`, `phone_cooldown_seconds`, `phone_approach_seconds` (request lifetime).
 

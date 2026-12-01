@@ -1,0 +1,10 @@
+{
+  "source_url": "https://raw.githubusercontent.com/emrecanguldogan/Phone_Usage_Detection/f05fedc16a34825177b39ca9936d28b3e7c8c849/models/best.pt",
+  "source_revision": "f05fedc16a34825177b39ca9936d28b3e7c8c849",
+  "source_sha256": "f2fd7134a6f85745d5e0d409d82a927aa48a23c1831c706176443db0c502eb6c",
+  "onnx_sha256": "2b90f4b624714afe9dd87286e94e46bab4f7bb549af09262f71bc44fe7903880",
+  "classes": {
+    "0": "phone_usage"
+  },
+  "input_size": 640
+}
