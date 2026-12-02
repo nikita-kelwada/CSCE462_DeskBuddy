@@ -533,7 +533,7 @@ class Application:
                                               paused=self.companion.timer.paused_remaining is not None,
                                               now=now, last_motion=self.last_moving, blocked=self.motors.inhibited or self.motors.front_edge or self.motors.back_edge)
         if phone_nudge:
-            self.companion.react('notice', now, 2)
+            self.companion.react('notice', now, 2, message=phone_nudge)
             self.companion.sounds.append('phone_reminder')
             self.notify('attention', phone_nudge)
         nudge = self.attention.update(person, focusing=self.companion.state == State.FOCUS and not self.phone_coach.enabled,

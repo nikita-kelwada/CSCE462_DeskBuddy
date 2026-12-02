@@ -40,12 +40,13 @@ entry share one SQLite transaction. There is no endpoint to assign arbitrary XP.
 
 ## Actual supplied assets
 
-The supplied source folder is `cats/XP_Rewards_Avatar`, rather than `XP_avatar`.
-Only the used PNGs were copied unchanged to `assets/cats/avatars/`, so deployment
-does not depend on the untracked source folders. Furniture was not used.
-Batman uses the files without the ` 2` suffix; the alternate pair is not another
-shop entry. The default is the current Mochi artwork, confirmed identical to
-`cats/CurrentIdle+Box+Sleeping/Idle.png`. Classical has visibly different artwork
+The supplied avatar source pack is preserved under
+`artwork/source/shop-avatars/`. Only the used PNGs were copied unchanged to
+`assets/cats/avatars/`, so deployment does not depend on source artwork.
+Furniture was not used. Batman uses the files without the ` 2` suffix; the
+alternate pair is not another shop entry. The default is the current Mochi
+artwork, confirmed identical to
+`artwork/source/legacy-cat-sprites/Idle.png`. Classical has visibly different artwork
 and different frame count, so it is a separate shop item.
 
 All shop sheets have RGBA transparency and 32×32 cells in one horizontal row.

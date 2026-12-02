@@ -23,7 +23,7 @@ The motivation has three parts. Checking a phone-based timer can put the user ba
 The browser is still useful for setup, tasks, and customization. The goal is to reduce repeated phone checking, not to claim that the system never uses a phone. Physical taps handle important session transitions. We are also not claiming a scientifically demonstrated productivity improvement or an ability to measure concentration. What we built is a physical interaction and accountability system intended for study desks, dorm rooms, and home offices.
 
 Recommended Visuals
-Use a large photograph of the completed prototype with its cat visible. If a completed-prototype photograph is unavailable, use the isometric CAD render on page 6 of DeskBuddy_FinalReport.docx.pdf and label it as CAD. A small inset of cats/gifs/21_equipped_black_focus.gif can connect the physical prototype to the study interaction. Avoid stock productivity images.
+Use a large photograph of the completed prototype with its cat visible. If a completed-prototype photograph is unavailable, use the isometric CAD render on page 6 of DeskBuddy_FinalReport.docx.pdf and label it as CAD. A small inset of `artwork/gifs/christmascat/04_focus.gif` can connect the physical prototype to the study interaction. Avoid stock productivity images.
 
 
 SLIDE 2
@@ -126,7 +126,7 @@ The camera supplies bearing information, while ultrasound supplies object proxim
 The optional phone reminder reuses the detector's phone output. It requires one visible body, spatial association with that body, and repeated fresh positive frames spanning about twelve seconds. A two-minute cooldown prevents repeated reminders. Ambiguous or unavailable observations suspend assessment, and looking down alone does not trigger this phone rule. A calculator can still be misclassified, and legitimate study-related phone use cannot be distinguished. No recognition-accuracy percentage has been established.
 ~`~
 Recommended Visuals
-Use an actual annotated image from the mounted-camera diagnostic, if available, showing a person box, image center, and horizontal offset. A second close-up image can demonstrate the face fallback. Only use genuine detector output, not manually invented detections. Use cats/gifs/28_equipped_black_notice.gif as a labeled software-rendered reminder example, not as evidence of real phone-recognition accuracy.
+Use an actual annotated image from the mounted-camera diagnostic, if available, showing a person box, image center, and horizontal offset. A second close-up image can demonstrate the face fallback. Only use genuine detector output, not manually invented detections. The cat reaction GIFs are software-rendered examples, not evidence of phone-recognition accuracy.
 
 
 SLIDE 6
@@ -156,7 +156,7 @@ We also adapt turn duration from the next fresh image. If the target barely shif
 The current approach target is about 20 cm, with image size providing another stopping cue. Retreat uses consecutive new distance readings, a rear-edge interlock, and a time cap. These are reactive local behaviors, not mapped navigation or precise positioning. During a close approach, a sonar-based fallback can respond to an object ahead even when the camera misses the user; it is not proof of person identity.
 
 Recommended Visuals
-Use a three-panel illustration of the same user left of center, centered, and close. Add short wheel-effort arrows to explain turning and curving. Beside it, show a circular Observe -> Move -> Settle -> Reobserve sequence. Use cats/gifs/20_equipped_black_approaching.gif only to illustrate the pet's movement expression. A real prototype approach video is the evidence for physical movement.
+Use a three-panel illustration of the same user left of center, centered, and close. Add short wheel-effort arrows to explain turning and curving. Beside it, show a circular Observe -> Move -> Settle -> Reobserve sequence. Use `artwork/gifs/christmascat/02_approaching.gif` only to illustrate the cat's movement expression. A real prototype approach video is the evidence for physical movement.
 
 
 SLIDE 7
@@ -208,7 +208,7 @@ A refractory interval prevents the enclosure's ringing from producing several ta
 The resulting interaction is state-dependent. A tap wakes a sleeping pet. When a break or another focus round is waiting, a tap acknowledges that transition. Outside those contexts, grouped taps produce reactions or other controls. This turns a noisy mechanical signal into deliberate input without adding a separate physical button. Tap-to-wake is implemented and reported as demonstrated on the prototype.
 
 Recommended Visuals
-Show the IMU's actual mounting location and a short tap-to-wake recording. A conceptual waveform can compare a short tap, ringing, and sustained motion; label it conceptual unless it comes from recorded data. Use cats/gifs/18_wake_surprise.gif and cats/gifs/16_happy_tap.gif as examples of the resulting expressions. GIFs contain no audio.
+Show the IMU's actual mounting location and a short tap-to-wake recording. A conceptual waveform can compare a short tap, ringing, and sustained motion; label it conceptual unless it comes from recorded data. Use `artwork/gifs/christmascat/11_surprised_wake.gif` and `artwork/gifs/christmascat/10_happy_tap.gif` as examples of the resulting expressions. GIFs contain no audio.
 
 
 SLIDE 9
@@ -236,7 +236,7 @@ Timers use monotonic deadlines rather than blocking sleeps. Pausing stores the r
 With session following enabled, a break can bring the robot toward the user, and the next focus can make it retreat to give the user space. It normally parks during focus apart from those transitions and separately enabled check-ins. Startup restores an interrupted timer paused rather than counting downtime.
 
 Recommended Visuals
-Use one readable state-transition flowchart with tap labels on the two waiting transitions. Put sleeping/greeting/idle/waiting in a smaller side branch. Use cats/gifs/21_equipped_black_focus.gif and cats/gifs/26_equipped_black_break.gif beside the main cycle. The robot display and web app now tell the user to tap once to start the break or next focus round.
+Use one readable state-transition flowchart with tap labels on the two waiting transitions. Put sleeping/greeting/idle/waiting in a smaller side branch. Use `artwork/gifs/christmascat/04_focus.gif` and `artwork/gifs/christmascat/07_break_running.gif` beside the main cycle. The robot display and web app now tell the user to tap once to start the break or next focus round.
 
 
 SLIDE 10
@@ -266,7 +266,7 @@ There are twelve avatars in total: free Mochi and eleven additional cats. Buying
 The controller and database run locally on the Pi. The browser provides Focus, Robot, Settings, and Shop views; closing that browser does not stop the controller's timer. Existing pairing and command protections govern remote control. We developed this integration and reward logic around a standard database and supplied sprite art, rather than claiming the artwork as original.
 
 Recommended Visuals
-Use a current Shop screenshot with one owned/equipped avatar and a visible XP balance, plus the compact companion card on Focus. The report's old screenshots predate Shop. Pair cats/gifs/21_equipped_black_focus.gif with cats/gifs/24_equipped_black_celebration.gif or cats/gifs/29_equipped_black_task_xp.gif to show that effects remain on the selected cat. A small 'completion ID -> ledger -> balance' graphic can explain duplicate prevention without showing SQL or table names.
+Use a current Shop screenshot with one owned/equipped avatar and a visible XP balance, plus the compact companion card on Focus. The report's old screenshots predate Shop. Pair `artwork/gifs/christmascat/04_focus.gif` with `artwork/gifs/christmascat/05_celebration.gif` to show the selected avatar across session states. A small 'completion ID -> ledger -> balance' graphic can explain duplicate prevention without showing SQL or table names.
 
 
 SLIDE 11
@@ -297,7 +297,7 @@ Mock sensor and motor adapters let us exercise unsafe scenarios without moving h
 These are qualitative prototype results and software verification, not a measured recognition-accuracy rate, guaranteed stopping distance, or battery-endurance benchmark. Optional phone reminders are implemented, but software tests and rendered examples alone do not establish their real-world recognition accuracy. We do not infer improved student productivity from these results.
 
 Recommended Visuals
-Use two evidence columns: the current test result/browser screenshots and genuine physical-test photographs or clips. For physical claims, use the final report's evaluation on page 11 and the team's actual recordings. The 31 files in cats/gifs are software-rendered illustrations, not footage of hardware trials. The report's older 121-test count is superseded by the freshly verified 215-test result. Do not use old simulation logs as current physical performance measurements.
+Use two evidence columns: the current test result/browser screenshots and genuine physical-test photographs or clips. For physical claims, use the final report's evaluation on page 11 and the team's actual recordings. GIFs in `artwork/gifs/christmascat/` are software-rendered illustrations, not footage of hardware trials. Rerun the final test suite before stating a passing-test count; do not copy historical counts. Do not use old simulation logs as current physical performance measurements.
 
 
 SLIDE 12
@@ -326,4 +326,4 @@ We then complete a task, show its ten-XP reward, and equip a purchased cat while
 Finally, with the chassis supported for the motor test, show that a front or rear cliff input constrains the corresponding direction and that emergency stop remains latched until reset. The robot itself runs the controller, display, and storage; the browser is its client. If footage is used instead of a live physical action, label it clearly. The demonstration should make the closed loop visible: perception and touch alter the state, the state requests motion and feedback, and safety remains able to override that request.
 
 Recommended Visuals
-Keep a live camera view of the completed robot beside the current web interface. Use a genuine recording as a backup for physical approach and edge response. Use a small selection from cats/gifs for visual state examples only, clearly labeled software-rendered. The custom-printed enclosure and internal wiring should be available for inspection. Do not show a software animation as proof that the chassis moved or that a real sensor detected an event.
+Keep a live camera view of the completed robot beside the current web interface. Use a genuine recording as a backup for physical approach and edge response. Use a small selection from `artwork/gifs/christmascat/` for visual state examples only, clearly labeled software-rendered. The custom-printed enclosure and internal wiring should be available for inspection. Do not show a software animation as proof that the chassis moved or that a real sensor detected an event.

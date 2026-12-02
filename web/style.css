@@ -106,3 +106,10 @@
   .lofi-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .lofi-buttons button{width:100%;padding:9px 4px}
 }
+
+/* Phone layout: keep all tabs and the emergency stop in the visible viewport. */
+@media(max-width:740px){
+  .view-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));}
+  .view-tabs button{min-width:0;flex:none;width:100%;padding:10px 2px;white-space:nowrap;font-size:clamp(12px,4vw,16px);}
+  .app-header .mobile-stop{display:inline-flex;align-items:center;justify-content:center;flex:none;}
+}

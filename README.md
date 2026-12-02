@@ -3,7 +3,8 @@
 Deskbuddy is a Raspberry Pi 4 desk companion for CSCE 462. A front-facing screen
 shows an animated cat while the controller runs study timers, local person
 tracking, MPU6050 tap interactions, speakers, and safety-controlled wheels.
-The web app is its phone/desktop control panel. No cloud service is required.
+The web app is its phone/desktop control panel, with a responsive layout that
+stacks dashboard, robot and settings panels on narrow screens. No cloud service is required.
 
 Simulation is the default. Real GPIO access requires `--hardware` and a hardware
 configuration. The current robot profile is `config.deskbuddy.json`; other
@@ -45,7 +46,10 @@ The root launch scripts remain stable; implementation code lives in `deskbuddy/`
   **● Follow person: ON** in green when on), **Face person**, and emergency stop.
   A **🚶 Moving** tag appears in the header while the wheels turn.
 - **Shop:** spend XP on permanent cat avatars and freely equip owned cats.
-- **Settings:** sound, optional phone-use reminders, face visibility reminders and automatic facing.
+- **Settings:** robot volume and sound test, optional phone-use and face-visibility
+  reminders, automatic facing, wheel-speed levels and lo-fi playback controls. Lo-fi
+  plays through the robot speaker during focus and pauses for breaks; users can
+  play, pause, stop, skip tracks and adjust volume.
 
 Timer settings supports focus/break lengths in minutes or seconds and either a
 cycle count or study-time goal. One cycle is **focus + break**. For example,
@@ -320,6 +324,10 @@ uses simulated wheels.
 | `deskbuddy/` | Controller, hardware adapters, study behavior, display, audio and web API |
 | `assets/cats/` | Active base sprites, purchasable avatar pairs and browser UI artwork |
 | `assets/models/` | One shared copy of each vision model |
+| `artwork/source/shop-avatars/` | Original supplied avatar sheets; kept for provenance, not loaded at runtime |
+| `artwork/source/legacy-cat-sprites/` | Original source sheets used for comparison and provenance |
+| `artwork/gifs/` | Software-rendered presentation previews; not physical robot footage |
+| `phonetraining/` | Local phone-detection training and evaluation images |
 | `web/` | Browser HTML, CSS, JavaScript and licensed local font |
 | `config.deskbuddy.json` | Current robot configuration |
 | `config/examples/` | Unconfigured template and shared-cliff adapter example |
@@ -328,7 +336,13 @@ uses simulated wheels.
 | `tests/` | Automated regression tests |
 | `deploy/autostart/` | Optional Pi desktop autostart entry |
 | `docs/` | Setup, wiring, web controls, animations and report references |
-| `data/` | Local runtime data and the `follow.log` / `companion.log` tuning logs; ignored by Git |
+| `data/` | Local runtime data, training/evaluation outputs and tuning logs; ignored by Git |
+
+Runtime sprites live only under `assets/cats/`. The separate `artwork/` folder
+holds source packs and presentation GIFs, so these files are not confused with
+the assets the robot loads. Furniture sheets were removed because the app has no
+furniture feature. Old report GIFs that were removed from the repository are not
+required by the application.
 
 ## Verification
 

@@ -67,6 +67,7 @@ class Companion:
         self.sessions = 0
         self.react_until = 0.0
         self.reaction = None  # happy / surprised / excited / notice, shown while now < react_until
+        self.reaction_message = None
         self.greeting_kind = 'hello'
         self.celebrate_then_break = False
         self.alert_until = 0.0
@@ -132,8 +133,9 @@ class Companion:
             if kind != 'break_complete':
                 self.reward_phase_id = None
 
-    def react(self, kind, now, seconds=None):
+    def react(self, kind, now, seconds=None, message=None):
         self.reaction = kind
+        self.reaction_message = message
         self.react_until = now + (self.REACTION_SECONDS if seconds is None else seconds)
 
     def break_length(self):

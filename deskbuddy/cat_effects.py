@@ -190,4 +190,5 @@ class CatEffects:
                               round(cat_rect.centery + math.sin(a) * r * .8), unit * 3,
                               CONFETTI[i % len(CONFETTI)])
             elif kind == 'notice':
-                self.bubble(pygame, surface, 'Still there?', cat_rect, YELLOW)
+                self.bubble(pygame, surface, getattr(companion, 'reaction_message', None) or 'Still there?',
+                            cat_rect, YELLOW)
