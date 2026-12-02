@@ -56,7 +56,7 @@ class Dashboard:
         self.rewards = Rewards(self.db)
         wheel_speed_limit = WHEEL_SPEED_LEVELS[0]
         for key, value in self.db.execute('SELECT key, value FROM settings'):
-            if key in ('focus_seconds', 'break_seconds', 'audio_volume'):
+            if key in ('focus_seconds', 'break_seconds', 'audio_volume', 'lofi_volume'):
                 setattr(config, key, value)
             elif key == 'focus_repeats' and value == int(value) and 1 <= value <= 100:
                 config.focus_repeats = int(value)        # stored as REAL: 3 comes back as 3.0
@@ -95,6 +95,8 @@ class Dashboard:
                 self.app.follow = bool(value)
             elif key == 'lofi_enabled' and self.app.lofi is not None:
                 self.app.lofi.enabled = bool(value)
+            elif key == 'lofi_mode' and self.app.lofi is not None and value in (0, 1, 2):
+                self.app.lofi.mode = ('auto', 'paused', 'stopped')[int(value)]
         self.thread = threading.Thread(target=self._run, name='dashboard-control', daemon=True)
         self.app.companion.avatar_id = self.rewards.snapshot()["equipped"]
         self._restore_session()
@@ -384,16 +386,44 @@ class Dashboard:
                 a.drive(direction, now, min(a.config.forward_speed, a.config.reverse_speed, a.config.turn_speed))
                 self.drive_owner = None if direction == 'stop' else client
             elif path == '/api/lofi':
-                # Lofi on the robot speaker (deskbuddy/lofi.py): on/off, saved like the other settings
                 if a.lofi is None:
                     raise ValueError('Lo-fi needs the robot app started with sound.')
-                enabled = data.get('enabled')
-                if type(enabled) is not bool:
-                    raise ValueError('enabled must be true or false')
-                a.lofi.enabled = enabled
-                self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_enabled', int(enabled)))
+                action = data.get('action')
+                if action == 'enabled':
+                    enabled = data.get('enabled')
+                    if type(enabled) is not bool:
+                        raise ValueError('enabled must be true or false')
+                    a.lofi.enabled = enabled
+                    if enabled:
+                        a.lofi.mode = 'auto'
+                        self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_mode', 0))
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_enabled', int(enabled)))
+                elif action in ('play', 'pause', 'stop'):
+                    a.lofi.mode = {'play': 'playing', 'pause': 'paused', 'stop': 'stopped'}[action]
+                    if action == 'play':
+                        a.lofi.enabled = True
+                        self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_enabled', 1))
+                    elif action == 'stop':
+                        a.lofi.stop()
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                                    ('lofi_mode', {'auto': 0, 'paused': 1, 'stopped': 2, 'playing': 0}[a.lofi.mode]))
+                elif action == 'skip':
+                    if a.lofi.mode in ('paused', 'stopped'):
+                        a.lofi.mode = 'playing'
+                        a.lofi.enabled = True
+                    a.lofi.skip()
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_enabled', int(a.lofi.enabled)))
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_mode', 0))
+                elif action == 'volume':
+                    volume = data.get('volume')
+                    if isinstance(volume, bool) or not isinstance(volume, (int, float)) or not math.isfinite(volume) or not 0 <= volume <= 1:
+                        raise ValueError('Music volume must be from 0 to 100%.')
+                    a.config.lofi_volume = float(volume)
+                    self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('lofi_volume', float(volume)))
+                else:
+                    raise ValueError('Unknown lo-fi action.')
                 self.db.commit()
-                a.notify('settings', 'Lo-fi on.' if enabled else 'Lo-fi off.')
+                a.notify('settings', 'Lo-fi settings updated.')
             elif path == '/api/movement':
                 level = data.get('wheel_speed_level')
                 if type(level) is not int or not 1 <= level <= len(WHEEL_SPEED_LEVELS):

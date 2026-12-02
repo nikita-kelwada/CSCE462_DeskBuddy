@@ -5,13 +5,15 @@ let state=null,receivedAt=0,busy=false,selectedMode='focus',connected=false,curr
 let rewardSignature='';
 let taskSignature='',historySignature='',eventSignature='',lastEventId=null,audioContext=null,noticeTimer;
 function renderLofi(){
-  // Lo-fi plays on the robot's speaker (deskbuddy/lofi.py); this checkbox switches it on/off.
   const music=state?.robot?.lofi;if(!music)return;
   const box=$('lofi-enabled');if(document.activeElement!==box)box.checked=!!music.enabled;
   box.disabled=music.available===false;
+  const volume=$('lofi-volume');if(document.activeElement!==volume&&Number.isFinite(music.volume))volume.value=Math.round(music.volume*100);
+  $('lofi-volume-value').textContent=`${Math.round(Number(volume.value))}%`;
   $('lofi-status').textContent=music.available===false?'Lo-fi needs the robot app running with sound.':
     !music.enabled?'Lo-fi is off.':music.error?music.error+' (add tracks to '+(music.folder||'assets/lofi')+').':
-    music.playing?`Lo-fi is playing on the robot: ${music.track}`:
+    music.playing?`Lo-fi is playing on the robot: ${music.track||'track'}`:
+    music.mode==='paused'?'Lo-fi is paused.':music.mode==='stopped'?'Lo-fi is stopped.':
     state.state==='focus'&&!state.paused?'Starting lo-fi on the robot…':'On by default. Music pauses during breaks.';
 }
 async function timedFetch(url,options={},milliseconds=5000){
@@ -281,6 +283,11 @@ function chime(){
 }
 $('browser-sound').addEventListener('change',()=>{if($('browser-sound').checked){const Audio=window.AudioContext||window.webkitAudioContext;if(Audio){audioContext||=new Audio();audioContext.resume();chime();}}});
 $('lofi-enabled').addEventListener('change',()=>command('lofi',{enabled:$('lofi-enabled').checked}));
+$('lofi-play').addEventListener('click',()=>command('lofi',{action:'play'}));
+$('lofi-pause').addEventListener('click',()=>command('lofi',{action:'pause'}));
+$('lofi-stop').addEventListener('click',()=>command('lofi',{action:'stop'}));
+$('lofi-skip').addEventListener('click',()=>command('lofi',{action:'skip'}));
+$('lofi-volume').addEventListener('change',()=>command('lofi',{action:'volume',volume:Number($('lofi-volume').value)/100}));
 // Renewable manual leases. Every stop has a newer sequence than its renewals.
 // randomUUID is unavailable on ordinary HTTP Wi-Fi origins in mobile browsers.
 const driveClient=typeof crypto.randomUUID==='function' ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');

@@ -32,6 +32,7 @@ class LofiPlayer:
         self.popen = popen
         self.player = player if player is not None else shutil.which('ffplay')
         self.enabled = True          # the website switch
+        self.mode = 'auto'           # auto during focus, or user controlled
         self.proc = None
         self.paused = False          # frozen while the cat makes a sound
         self.track = None
@@ -55,8 +56,13 @@ class LofiPlayer:
     def update(self, should_play, *, quiet=False):
         """Call every control tick: start/continue the playlist while should_play (unpaused focus),
         else stop. quiet=True (a cat sound is playing) pauses the track; it resumes where it was."""
-        if not (should_play and self.enabled):
+        if not self.enabled or self.mode == 'stopped' or (self.mode == 'auto' and not should_play):
             self.stop()
+            return
+        if self.mode == 'paused':
+            if self.playing and not self.paused:
+                self._signal(signal.SIGSTOP)
+                self.paused, self.paused_at = True, time.monotonic()
             return
         if quiet:
             if self.playing and not self.paused:
@@ -164,9 +170,20 @@ class LofiPlayer:
                     self.proc.kill()
             self.proc = None
 
+    def skip(self):
+        current = self.track
+        self.stop()
+        if current is not None:
+            self.queue = [track for track in self.queue if track != current]
+            if not self.queue:
+                self.queue = [track for track in self.tracks() if track != current]
+                random.shuffle(self.queue)
+        self._next()
+
     def status(self):
         files = self.tracks()
         return {'enabled': self.enabled, 'playing': self.playing and not self.paused,
+                'mode': self.mode, 'volume': self.config.lofi_volume,
                 'track': self.track.stem if self.playing and self.track else None,
                 'tracks': len(files), 'folder': str(self.folder.relative_to(ROOT)
                                                     if self.folder.is_relative_to(ROOT) else self.folder),

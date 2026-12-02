@@ -8,7 +8,7 @@
   "left_trim": 1.0,
   "right_trim": 0.975,
   "min_duty": 0.3,
-  "kick_seconds": 0.0,
+  "kick_seconds": 0.05,
   "follow_speed": 0.55,
   "forward_speed": 0.7,
   "reverse_speed": 0.7,
